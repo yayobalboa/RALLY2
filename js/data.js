@@ -1,5 +1,7 @@
 import {CONFIG,isConfigured} from "../config.js";
 
+import {cacheFeed,restoreFeed,cacheAccess,restoreAccess,clearAccess} from "./offline.js";
+
 const KINDS=["players","groups","tournaments","rounds","matches"];
 const KEY="rally2-demo-v1";
 const uuid=()=>crypto.randomUUID();
@@ -36,19 +38,21 @@ export class PadelStore {
       this.session={owner:true,canEdit:true,email:"demo@local",groupIds:this.data.groups.map(g=>g.id)};
       return this.data;
     }
-    const {createClient}=await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm");
+    let createClient;
+    try{({createClient}=await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm"));}
+    catch(error){if(typeof navigator!=="undefined"&&!navigator.onLine&&restoreFeed(this))return this.data;throw error;}
     this.client=createClient(CONFIG.supabaseUrl,CONFIG.supabaseKey,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,flowType:"pkce",storageKey:"rally2-auth-"+new URL(CONFIG.supabaseUrl).hostname}});
     const restore=async()=>{
       const {data,error}=await this.client.auth.getSession();
       if(error){console.warn("RALLY: sesión no restaurada",error.message);return;}
       this.authSession=data.session;
-      if(this.authSession)await this.refreshAccess().catch(e=>console.warn("RALLY: permisos pendientes",e.message));
+      if(this.authSession){if(!navigator.onLine)restoreAccess(this);else await this.refreshAccess().catch(e=>console.warn("RALLY: permisos pendientes",e.message));}
     };
-    await Promise.all([this.refresh(),restore()]);
+    await Promise.all([this.refresh().catch(e=>{if(!restoreFeed(this))throw e;}),restore()]);
     this.client.auth.onAuthStateChange((event,session)=>{
       const changed=this.authSession?.user?.id!==session?.user?.id;
       this.authSession=session;
-      if(event==="SIGNED_OUT"){this.session=null;this.onAccessChange?.();}
+      if(event==="SIGNED_OUT"){this.session=null;clearAccess();this.onAccessChange?.();}
       else if(session&&(changed||!this.session))setTimeout(()=>this.refreshAccess().then(()=>this.onAccessChange?.()).catch(console.warn),0);
     });
     return this.data;
@@ -56,7 +60,8 @@ export class PadelStore {
   async refreshAccess(){
     if(this.demo)return this.session;
     if(!this.authSession){this.session=null;return null;}
-    try{const r=await this.call("session",{});this.session=r.value;return this.session;}
+    if(typeof navigator!=="undefined"&&!navigator.onLine){restoreAccess(this);return this.session;}
+    try{const r=await this.call("session",{});this.session=r.value;if(this.session?.canEdit)cacheAccess(this);else clearAccess();return this.session;}
     catch(e){this.session=null;throw e;}
   }
   async login(){
@@ -66,7 +71,7 @@ export class PadelStore {
   }
   async logout(){
     if(this.client){const {error}=await this.client.auth.signOut({scope:"local"});if(error)throw new Error(error.message);}
-    this.authSession=null;this.session=null;
+    this.authSession=null;this.session=null;clearAccess();
   }
   photoRecord(kind,p){
     if(kind!=="players"||!p)return p;
@@ -91,7 +96,7 @@ export class PadelStore {
     if(!feed||!Number.isSafeInteger(Number(feed.revision))||!KINDS.every(k=>Array.isArray(feed.data?.[k])))throw new Error("Respuesta inválida de RALLY.");
     const revision=Number(feed.revision);
     if(revision<this.revision)return this.data;
-    this.data=Object.fromEntries(KINDS.map(k=>[k,feed.data[k].map(p=>this.photoRecord(k,p))]));this.revision=revision;return this.data;
+    this.data=Object.fromEntries(KINDS.map(k=>[k,feed.data[k].map(p=>this.photoRecord(k,p))]));this.revision=revision;cacheFeed(this);return this.data;
   }
   async applyDelta(reply){
     const revision=Number(reply.revision);
@@ -105,7 +110,7 @@ export class PadelStore {
       if(c.body!==null)rows.push(this.photoRecord(c.kind,c.body));
       next[c.kind]=rows;
     }
-    this.data=next;this.revision=revision;
+    this.data=next;this.revision=revision;cacheFeed(this);
   }
   startRealtime(onChange){
     if(this.demo||!this.client||this.channel)return;
@@ -114,6 +119,15 @@ export class PadelStore {
     }).subscribe(status=>{this.realtimeConnected=status==="SUBSCRIBED";if(this.realtimeConnected)onChange();});
   }
   async call(action,payload,personal=false){
+    if(this.demo){
+      if(action==="joinRegistration"){
+        const player=this.mockProfile("getMyProfile",payload),t=this.data.tournaments.find(t=>t.id===payload.tournamentId),g=this.data.groups.find(g=>g.id===t?.groupId);
+        if(!t||t.status!=="registration"||!g?.memberIds.includes(player.id))throw new Error("Inscripción no disponible.");
+        t.playerIds=t.playerIds.filter(id=>id!==player.id);if(payload.join)t.playerIds.push(player.id);localStorage.setItem(KEY,JSON.stringify(this.data));return {value:t,revision:this.revision,changes:[]};
+      }
+      if(action==="auditHistory")return {value:[]};
+      if(action==="exportBackup")return {value:{version:"2.1-demo",data:this.data}};
+    }
     if(!this.client)throw new Error("RALLY aún no está conectado.");
     const headers={"apikey":CONFIG.supabaseKey,"Content-Type":"application/json"};
     if(!personal){
@@ -181,15 +195,23 @@ export class PadelStore {
     if(action==="updatePlayer"){
       const player=find("players",p.id);Object.assign(player,p);return player;
     }
-    if(action==="createTournament"){
-      const t={...p.tournament,id:uuid(),status:"active",createdAt:new Date().toISOString()};
-      data.tournaments.push(t);this.mockBatch(t.id,p.generated);return t;
+    if(action==="createTournament"||action==="createRegistration"){
+      const t={...p.tournament,id:uuid(),status:action==="createRegistration"?"registration":"active",createdAt:new Date().toISOString()};
+      data.tournaments.push(t);this.mockBatch(t.id,p.generated||[]);return t;
+    }
+    if(action==="startRegistration"){
+      const t=find("tournaments",p.tournamentId);t.playerIds=p.playerIds;t.status="active";this.mockBatch(t.id,p.generated);return t;
+    }
+    if(action==="createSeason"||action==="deleteSeason"){
+      const g=find("groups",p.groupId);g.seasons=g.seasons||[];
+      if(action==="createSeason"){if(!p.name||p.from>p.to)throw new Error("Temporada inválida.");g.seasons.push({id:uuid(),name:p.name,from:p.from,to:p.to});}
+      else g.seasons=g.seasons.filter(x=>x.id!==p.seasonId);return g;
     }
     if(action==="addRounds"){
       this.mockBatch(p.tournamentId,p.generated);return {created:p.generated.length};
     }
     if(action==="saveScore"){
-      const m=find("matches",p.matchId);m.scoreA=p.scoreA;m.scoreB=p.scoreB;return m;
+      const m=find("matches",p.matchId);m.scoreA=p.scoreA;m.scoreB=p.scoreB;m.updatedAt=new Date().toISOString();return m;
     }
     if(action==="setTournamentStatus"){
       const t=find("tournaments",p.tournamentId),ms=data.matches.filter(m=>m.tournamentId===t.id);

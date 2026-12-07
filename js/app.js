@@ -1,3 +1,5 @@
+import {queue,enqueue,drop,overlay,flush} from "./offline.js";
+import {pendingRound,pairStats,eloTimeline,medals,seasonRanking,scoreVersion} from "./plus.js";
 import {CONFIG,isConfigured} from "../config.js";
 import {PadelStore} from "./data.js";
 import {generateRounds} from "./scheduler.js";
@@ -12,7 +14,7 @@ const fmtDate=date=>date?new Date(date+"T12:00:00").toLocaleDateString("es-MX",{
 const today=()=>new Date().toLocaleDateString("en-CA");
 const initials=name=>name.split(/\s+/).slice(0,2).map(p=>p[0]||"").join("").toUpperCase();
 const htmlAvatar=(name,index=0)=>`<span class="avatar ${index%2?"alt":""}">${esc(initials(name))}</span>`;
-const statusLabel=t=>t.status==="finished"?(t.partial?'<span class="tag gold">Cierre anticipado</span>':'<span class="tag gold">Finalizado</span>'):'<span class="tag blue">En juego</span>';
+const statusLabel=t=>t.status==="registration"?'<span class="tag blue">Inscripciones abiertas</span>':t.status==="finished"?(t.partial?'<span class="tag gold">Cierre anticipado</span>':'<span class="tag gold">Finalizado</span>'):'<span class="tag blue">En juego</span>';
 const priorityNames={balanced:"Equilibrado",rotation:"Máxima rotación",rest:"Mínima espera"};
 const priorityDescriptions={
   balanced:"Combina descansos repartidos, compañeros distintos y variedad de rivales.",
@@ -22,7 +24,7 @@ const priorityDescriptions={
 const canEditGroup=id=>Boolean(store.session?.owner || store.session?.groupIds?.includes(id));
 let currentView="inicio",activeGroup="all",selectedTournament=null,toastTimer=null,googleInitialized=false,working=false;
 let personalLink=null,personalRecord=null,personalError="",photoRemoved=false,sharedLink="";
-let renderedRevision=-1,accessDirty=false;
+let renderedRevision=-1,accessDirty=false, lastNotice="", notices=false, auditRecords=[], courtMode=false, installEvent=null, seasonFrom="",seasonTo="",undoScore=null, forcedOffline=false;
 const profileRoute=()=>{
   const found=location.hash.match(/^#mi-perfil\/([^/]+)\/([a-f0-9]{64})$/);
   return found?{playerId:decodeURIComponent(found[1]),accessToken:found[2]}:null;
@@ -31,6 +33,7 @@ const profileRoute=()=>{
 async function loadPersonalLink(){
   personalLink=profileRoute();personalRecord=null;personalError="";photoRemoved=false;
   if(personalLink){
+    if(!store.demo)await store.refresh().catch(()=>{});
     try{personalRecord=await store.readPersonalProfile(personalLink.playerId,personalLink.accessToken);}
     catch(error){personalError=error.message||"No fue posible abrir este perfil.";}
   }
@@ -70,7 +73,7 @@ async function task(fn){
   working=true;
   $("#connection").textContent="Guardando / sincronizando…";
   try{
-    if(!store.demo&&!personalLink){
+    if(!store.demo&&!personalLink&&!forcedOffline&&navigator.onLine){
       if(store.pendingRefresh)await store.pendingRefresh.catch(()=>{});
       if(renderedRevision!==store.revision){if($("#modal").open)closeModal();render();throw new Error("Los datos cambiaron. Revisa la información actualizada y repite la operación.");}
     }
@@ -100,6 +103,8 @@ function render(){
   const views={inicio:homeView,torneos:tournamentsView,ranking:rankingView,jugadores:playersView,grupos:groupsView};
   $("#view").innerHTML=alert+(selectedTournament?detailView(selectedTournament):(views[currentView]||homeView)());
   showGoogleButton();
+  if(notices&&selectedTournament){const t=store.data.tournaments.find(x=>x.id===selectedTournament);const r=t&&t.status==='active'&&pendingRound(store.data,t);if(r&&lastNotice!==r.id){lastNotice=r.id;const msg='Ronda '+r.number+' · '+store.data.matches.filter(m=>m.roundId===r.id).map(m=>teamName(m.teamA)+' vs '+teamName(m.teamB)).join(' | ')+' · Descansan: '+(r.rests.map(nameById).join(', ')||'nadie');notify(msg);if('Notification' in window&&Notification.permission==='granted')navigator.serviceWorker?.ready.then(reg=>reg.showNotification('RALLY · Próxima ronda',{body:msg,tag:'rally-round'})).catch(()=>{});}}
+  if(!personalLink){const panel=document.createElement('div');panel.className='plus-tools row wrap';panel.innerHTML=`<button class="button button-outline button-sm" data-action="install-app">Instalar RALLY</button>${store.session?.canEdit&&!store.demo?`<button class="button button-outline button-sm" data-action="toggle-offline">${forcedOffline?"Salir del modo sin conexión":"Modo sin conexión"}</button>`:""}${store.session?.owner?'<button class="button button-outline button-sm" data-action="backup">Descargar respaldo privado</button><button class="button button-outline button-sm" data-action="audit">Historial de cambios</button>':''}${queue(store).length?'<button class="button button-outline button-sm" data-action="review-queue">Marcadores pendientes</button>':''}<span class="muted small">${navigator.onLine&&!forcedOffline?'':'Modo local · cambios no publicados'}</span>`;$('#view').append(panel);}
 }
 
 function personalProfileView(){
@@ -120,7 +125,7 @@ function personalProfileView(){
       <label class="check-pill"><input type="checkbox" name="showPhoto" ${p.showPhoto&&!photoRemoved?"checked":""}/> Mostrar mi foto a los demás</label>
       <label class="check-pill"><input type="checkbox" name="showAge" ${p.showAge?"checked":""}/> Mostrar mi edad a los demás</label>
       <div class="profile-actions"><button type="submit" class="button">Guardar mi perfil</button><button type="button" class="button button-outline" data-action="leave-profile">Ver la liga</button></div>
-    </form><p class="muted small profile-tip">🔒 Este enlace es tu llave de edición. Guárdalo y no lo reenvíes: quien lo tenga podrá cambiar tu perfil. El organizador puede invalidarlo y crear otro.</p></div>`;
+    </form><div class="card" style="margin-top:16px"><h2>Inscripciones abiertas</h2>${store.data.tournaments.filter(t=>t.status==="registration"&&store.data.groups.some(g=>g.id===t.groupId&&g.memberIds.includes(p.id))).map(t=>`<div class="list-row"><span class="list-main">${esc(t.name)}<small>${fmtDate(t.date)}</small></span><button class="button button-sm" data-action="join-registration" data-id="${esc(t.id)}" data-join="${!t.playerIds.includes(p.id)}">${t.playerIds.includes(p.id)?"Retirar inscripción":"Inscribirme"}</button></div>`).join("")||"<p>No hay inscripciones abiertas en tus grupos.</p>"}</div><p class="muted small profile-tip">🔒 Este enlace es tu llave de edición. Guárdalo y no lo reenvíes: quien lo tenga podrá cambiar tu perfil. El organizador puede invalidarlo y crear otro.</p></div>`;
 }
 
 function homeView(){
@@ -168,11 +173,16 @@ function tournamentsView(){
 function detailView(id){
   const t=store.data.tournaments.find(t=>t.id===id);
   if(!t)return '<div class="empty">No se encontró el torneo.</div>';
+  if(t.status==='registration')return `<div class="section-heading"><div><div class="eyebrow">INSCRIPCIONES ABIERTAS</div><h1>${esc(t.name)}</h1><p>${fmtDate(t.date)} · ${esc(groupName(t.groupId))}</p></div>${statusLabel(t)}</div><div class="card"><h2>${t.playerIds.length} inscritos</h2>${t.playerIds.map(id=>`<p>${esc(nameById(id))}</p>`).join('')||'<p>Todavía nadie se ha inscrito.</p>'}<p>Los miembros del grupo pueden inscribirse o retirarse desde su enlace personal de RALLY.</p><button class="button button-outline" data-action="share-tournament" data-id="${esc(id)}">Compartir / QR</button>${canEditGroup(t.groupId)?`<button class="button" data-action="start-registration" data-id="${esc(id)}">Elegir inscritos y generar rondas</button>`:''}${store.session?.owner?`<button class="button button-text" data-action="delete-tournament" data-id="${esc(id)}">Eliminar torneo</button>`:''}</div>`;
   const rounds=store.data.rounds.filter(r=>r.tournamentId===id).sort((a,b)=>a.number-b.number);
-  const matches=store.data.matches.filter(m=>m.tournamentId===id);
+  const baseMatches=store.data.matches.filter(m=>m.tournamentId===id);
+  const matches=t.status==="active"?overlay(store,baseMatches):baseMatches;
   const standings=standingsFor(t,matches);
   const editable=canEditGroup(t.groupId);
   const scored=matches.filter(m=>isScoreValid(t,m.scoreA,m.scoreB)).length;
+  const next=pendingRound({...store.data,matches},t);
+  const displayed=courtMode&&next?[next]:rounds;
+  const pending=queue(store);
   return `<div class="section-heading"><div><div class="eyebrow">${esc(groupName(t.groupId))}</div>
     <button class="button button-text button-sm" data-action="back-tournaments" style="margin-bottom:14px">Volver a torneos</button>
     <h1>${esc(t.name)}</h1><p class="section-description">${fmtDate(t.date)} · ${t.playerIds.length} jugadores · ${t.courts} cancha(s) · ${t.format==="timed"?`${t.minutes} minutos`:`Primero a ${t.target}`} · ${t.generationMode==="balanced"?"Parejas equilibradas por Elo":"Parejas variadas"} · Prioridad: ${priorityNames[t.priority]||"Equilibrado"}</p></div>
@@ -181,16 +191,16 @@ function detailView(id){
     ${editable&&t.status==="finished"?`<button class="button button-outline" data-action="reopen-tournament" data-id="${esc(t.id)}">Reabrir torneo</button>`:""}
     ${editable&&t.status==="active"&&scored>0&&scored<matches.length?`<button class="button button-outline" data-action="finish-partial" data-id="${esc(t.id)}">Cerrar con lo jugado</button>`:""}
     ${store.session?.owner?`<button class="button button-text" data-action="delete-tournament" data-id="${esc(t.id)}">Eliminar torneo</button>`:""}
-    <span class="tag blue">${scored} de ${matches.length} resultados</span></div>
+    <span class="tag blue">${scored} de ${matches.length} resultados</span><button class="button button-outline" data-action="round-notices">Avisos de rondas</button><button class="button button-outline" data-action="court-mode">${courtMode?"Ver todas las rondas":"Modo cancha"}</button><button class="button button-outline" data-action="share-tournament" data-id="${esc(id)}">Compartir / QR</button>${undoScore&&undoScore.tournamentId===id&&editable?'<button class="button button-outline" data-action="undo-score">Deshacer último marcador</button>':""}</div>${pending.length?`<div class="demo-alert">${pending.length} marcador(es) locales pendientes de sincronizar. <button data-action="sync-queue" class="button button-sm">Sincronizar</button> <button data-action="review-queue" class="button button-outline button-sm">Revisar</button></div>`:""}${next?`<div class="card" style="margin-bottom:12px"><strong>Próxima ronda: ${next.number}</strong><p>Descansan: ${next.rests.map(nameById).map(esc).join(", ")||"nadie"}</p></div>`:""}
     <div class="grid-two" style="align-items:start"><section><h2>Enfrentamientos</h2>
-      ${rounds.map(r=>`<div class="round-card"><div class="round-head"><h3 style="margin:0">Ronda ${r.number}</h3><span class="tag gray">${r.rests.length} descansan</span></div>
+      ${displayed.map(r=>`<div class="round-card ${courtMode?"court-mode":""}"><div class="round-head"><h3 style="margin:0">Ronda ${r.number}</h3><span class="tag gray">${r.rests.length} descansan</span></div>
       ${matches.filter(m=>m.roundId===r.id).sort((a,b)=>a.court-b.court).map(m=>`<div class="court"><div class="court-head">CANCHA ${m.court}</div>
         <div class="match"><div class="team">${esc(teamName(m.teamA))}</div><div class="score">
         ${editable&&t.status==="active"?`<input aria-label="Puntos pareja A" type="number" min="0" max="${t.format==="firstTo"?t.target:999}" form="score-${esc(m.id)}" name="scoreA" value="${m.scoreA??""}" placeholder="–"/> <strong>:</strong>
           <input aria-label="Puntos pareja B" type="number" min="0" max="${t.format==="firstTo"?t.target:999}" form="score-${esc(m.id)}" name="scoreB" value="${m.scoreB??""}" placeholder="–"/>`:
           `<strong>${t.status==="finished"&&!isScoreValid(t,m.scoreA,m.scoreB)?"No jugado":`${m.scoreA??"–"} : ${m.scoreB??"–"}`}</strong>`}
         </div><div class="team">${esc(teamName(m.teamB))}</div></div>
-        ${editable&&t.status==="active"?`<form id="score-${esc(m.id)}" data-form="score" data-id="${esc(m.id)}"><div class="row end" style="margin-top:12px"><button type="submit" class="button button-outline button-sm">Guardar resultado</button></div></form>`:""}
+        ${editable&&t.status==="active"?`<form id="score-${esc(m.id)}" data-form="score" data-id="${esc(m.id)}"><div class="row end" style="margin-top:12px"><button type="submit" class="button button-outline button-sm">Guardar resultado</button></div>${courtMode&&t.format==="firstTo"?`<div class="quick-scores">${Array.from({length:t.target},(_,i)=>`<button type="button" class="button button-outline" data-action="quick-score" data-id="${esc(m.id)}" data-a="${t.target}" data-b="${i}">${t.target}–${i}</button><button type="button" class="button button-outline" data-action="quick-score" data-id="${esc(m.id)}" data-a="${i}" data-b="${t.target}">${i}–${t.target}</button>`).join("")}</div>`:""}</form>`:""}
       </div>`).join("")}
       <div class="rest-line">Descansan: ${r.rests.length?r.rests.map(nameById).map(esc).join(", "):"nadie"}</div></div>`).join("")}
       ${!rounds.length?'<div class="empty">Aún no hay rondas.</div>':''}
@@ -201,15 +211,15 @@ function detailView(id){
 }
 
 function rankingView(){
-  const rows=historicalRanking(store.data,activeGroup).filter(r=>store.data.groups.some(g=>g.memberIds.includes(r.playerId))||r.tournaments>0);
+  const rows=(seasonFrom&&seasonTo?seasonRanking(store.data,activeGroup,seasonFrom,seasonTo):historicalRanking(store.data,activeGroup)).filter(r=>store.data.groups.some(g=>g.memberIds.includes(r.playerId))||r.tournaments>0);
   const ratings=getRatings(store.data,activeGroup);
   return `<div class="section-heading"><div><div class="eyebrow">EL CIRCUITO</div><h1>Ranking histórico</h1>
-    <p class="section-description">Inspirado en FIP: mejores 22 torneos de las últimas 52 semanas. Escala de puntos amateur.</p></div><span class="tag gold">Temporada móvil</span></div>
+    <p class="section-description">${seasonFrom?"Liga / temporada: suma de todos los torneos finalizados dentro del periodo elegido.":"Inspirado en FIP: mejores 22 torneos de las últimas 52 semanas. Escala de puntos amateur."}</p></div><span class="tag gold">${seasonFrom?"Periodo seleccionado":"Temporada móvil"}</span></div><div class="card row wrap" style="margin-bottom:12px">${activeGroup!=="all"?`<select id="seasonSelect"><option value="">Elegir temporada</option>${(store.data.groups.find(g=>g.id===activeGroup)?.seasons||[]).map(x=>`<option value="${esc(x.id)}" ${seasonFrom===x.from&&seasonTo===x.to?"selected":""}>${esc(x.name)}</option>`).join("")}</select><button class="button button-outline" data-action="select-season">Ver temporada</button>`:""}<label>Desde <input type="date" id="seasonFrom" value="${esc(seasonFrom)}"></label><label>Hasta <input type="date" id="seasonTo" value="${esc(seasonTo)}"></label><button class="button button-outline" data-action="season-apply">Filtrar periodo</button><button class="button button-text" data-action="season-reset">52 semanas</button></div>
     <div class="card"><div class="table-scroll"><table class="data-table"><thead><tr><th>Pos.</th><th>Jugador</th><th>Torneos</th><th>Puntos ranking</th><th>Nivel Elo</th></tr></thead><tbody>
     ${rows.map((r,i)=>`<tr><td><span class="place ${i===0?"first":""}">${r.tournaments?i+1:"—"}</span></td><td><strong>${esc(r.name)}</strong></td><td>${r.tournaments}</td>
       <td><strong class="highlight">${r.points}</strong></td><td>${Math.round(ratings[r.playerId]||1500)}</td></tr>`).join("")}
     </tbody></table></div></div><div class="card" style="margin-top:18px"><h3>¿Cómo se calcula?</h3>
-    <p>Al finalizar cada torneo se reparten puntos por posición: 100 al 1.º, 70 al 2.º, 50 al 3.º, 35 al 4.º, y así sucesivamente. Las ligas y especiales tienen multiplicadores 1.5× y 2×. Solo cuentan los 22 mejores resultados de los 364 días anteriores.</p>
+    <p>Al finalizar cada torneo se reparten puntos por posición: 100 al 1.º, 70 al 2.º, 50 al 3.º, 35 al 4.º, y así sucesivamente. Las ligas y especiales tienen multiplicadores 1.5× y 2×. ${seasonFrom?"En la temporada cuentan todos los torneos finalizados del periodo.":"Solo cuentan los 22 mejores resultados de los 364 días anteriores."}</p>
     <p class="muted small">Este sistema está inspirado en la estructura temporal de la FIP, pero sus puntos y categorías son propios de tu liga; no es el ranking profesional oficial. El nivel Elo se estima por resultados de partidos y se usa para equilibrar equipos.</p></div>`;
 }
 
@@ -225,7 +235,7 @@ function playersView(){
       const picture=p.photoData?`<img class="avatar-photo" src="${esc(p.photoData)}" alt="Foto de ${esc(p.name)}"/>`:htmlAvatar(p.name,i);
       return `<div class="card"><div class="row">${picture}<div class="list-main"><h3 style="margin:0">${esc(p.name)}</h3><small class="muted">${p.active===false?"Inactivo":"Jugador activo"}${p.age!==null&&p.age!==undefined?` · ${Number(p.age)} años`:""}</small></div>${store.session?.owner?`<button class="button button-text button-sm" data-action="edit-player" data-id="${esc(p.id)}">Editar</button>`:""}</div>
       ${allowed?`<button class="button button-outline button-sm" style="margin-top:14px" data-action="create-profile-link" data-id="${esc(p.id)}">🔗 Generar acceso personal</button>`:""}
-      <hr/><div class="info-grid"><div class="info-box"><small>Partidos</small><strong>${stats.played}</strong></div><div class="info-box"><small>Victorias</small><strong>${stats.won}</strong></div><div class="info-box"><small>Nivel Elo</small><strong>${Math.round(rating[p.id]||1500)}</strong></div></div></div>`;
+      <button class="button button-outline button-sm" style="margin-top:12px" data-action="player-stats" data-id="${esc(p.id)}">Estadísticas y medallas</button><hr/><div class="info-grid"><div class="info-box"><small>Partidos</small><strong>${stats.played}</strong></div><div class="info-box"><small>Victorias</small><strong>${stats.won}</strong></div><div class="info-box"><small>Nivel Elo</small><strong>${Math.round(rating[p.id]||1500)}</strong></div></div></div>`;
     }).join("")}</div>${!list.length?'<div class="empty">Aún no hay jugadores en este grupo.</div>':''}`;
 }
 
@@ -238,7 +248,7 @@ function groupsView(){
       <span class="tag blue">GRUPO</span><h2 style="margin:18px 0 8px">${esc(g.name)}</h2>
       <p class="muted">${g.memberIds.length} miembros · ${store.data.tournaments.filter(t=>t.groupId===g.id).length} torneos</p>
       <hr/><div class="row wrap"><button class="button button-outline button-sm" data-action="choose-group" data-id="${esc(g.id)}">Ver grupo</button>
-      ${canEditGroup(g.id)?`<button class="button button-outline button-sm" data-action="members-group" data-id="${esc(g.id)}">Miembros</button>`:""}
+      ${canEditGroup(g.id)?`<button class="button button-outline button-sm" data-action="seasons-group" data-id="${esc(g.id)}">Temporadas</button>`:""}${canEditGroup(g.id)?`<button class="button button-outline button-sm" data-action="members-group" data-id="${esc(g.id)}">Miembros</button>`:""}
       ${editable?`<button class="button button-outline button-sm" data-action="edit-group" data-id="${esc(g.id)}">Editar nombre</button>`:""}
       ${editable?`<button class="button button-text button-sm" data-action="delete-group" data-id="${esc(g.id)}">Eliminar grupo</button>`:""}
       ${editable?`<button class="button button-text button-sm" data-action="organizers-group" data-id="${esc(g.id)}">Permisos</button>`:""}</div>
@@ -313,7 +323,7 @@ function modalNewTournament(){
     <div class="field wide"><label>Prioridad del torneo</label><select name="priority" id="tourPriority"><option value="balanced" selected>Equilibrado (recomendado)</option><option value="rotation">Máxima rotación</option><option value="rest">Mínima espera</option></select>
     <p class="muted small" id="priorityDescription" style="margin:1px 0 0">${priorityDescriptions.balanced}</p></div>
     <div class="field"><label>Categoría del torneo</label><select name="tier"><option value="social">Amistoso · 1×</option><option value="liga">Liga · 1.5×</option><option value="especial">Especial · 2×</option></select></div>
-    <div class="field wide"><label>Participantes (<span id="selectedCount">0</span> seleccionados)</label><div id="tourPlayers" class="checkbox-grid"></div></div>
+    <div class="field wide"><label class="check-pill"><input type="checkbox" name="registration"/> Abrir inscripción (generar rondas después)</label></div><div class="field wide"><label>Participantes (<span id="selectedCount">0</span> seleccionados)</label><div id="tourPlayers" class="checkbox-grid"></div></div>
   </div>${buttons("Crear y generar rondas")}</form>`);
   renderTournamentMembers(chosen.id);
 }
@@ -332,8 +342,16 @@ function modalRounds(tournamentId){
 }
 
 async function handleSubmit(form){
+  if((!navigator.onLine||forcedOffline)&&!store.demo&&form.dataset.form!=="score")throw new Error("Sin conexión: solo se pueden guardar marcadores locales.");
   const info=new FormData(form),get=name=>String(info.get(name)||"").trim();
-  if(form.dataset.form==="import-legacy"){
+  if(form.dataset.form==="new-season"){
+    await store.write('createSeason',{groupId:form.dataset.id,name:get('name'),from:get('from'),to:get('to')});closeModal();notify('Temporada creada.');
+  }else if(form.dataset.form==="start-registration"){
+    const t=store.data.tournaments.find(t=>t.id===form.dataset.id),playerIds=info.getAll('participants');
+    if(playerIds.length<4*t.courts)throw new Error('No hay suficientes participantes para las canchas.');
+    const generated=generateRounds({playerIds,courts:t.courts,count:Number(get('count')),ratings:getRatings(store.data,'all'),mode:t.generationMode,priority:t.priority});
+    await store.write('startRegistration',{tournamentId:t.id,playerIds,generated});closeModal();notify('Torneo iniciado.');
+  }else if(form.dataset.form==="import-legacy"){
     const file=info.get("backup");
     if(!store.session?.owner||store.revision!==0||!(file instanceof File)||!file.size||file.size>7500000||get("confirm")!=="IMPORTAR")throw new Error("Verifica el archivo y la confirmación. Solo se permite en una base nueva.");
     let backup;try{backup=JSON.parse(await file.text());}catch{throw new Error("El archivo no es JSON válido.");}
@@ -380,15 +398,15 @@ async function handleSubmit(form){
     }
     closeModal();notify("Organizador autorizado.");
   }else if(form.dataset.form==="new-tournament"){
-    const playerIds=info.getAll("participants"),courts=Number(get("courts")),count=Number(get("roundCount"));
+    const registration=info.has("registration"),playerIds=registration?[]:info.getAll("participants"),courts=Number(get("courts")),count=Number(get("roundCount"));
     const g=store.data.groups.find(g=>g.id===get("groupId"));
-    if(playerIds.length<4)throw new Error("Elige al menos cuatro jugadores.");
-    if(courts>Math.floor(playerIds.length/4))throw new Error(`Con ${playerIds.length} jugadores puedes ocupar como máximo ${Math.floor(playerIds.length/4)} cancha(s).`);
+    if(!registration&&playerIds.length<4)throw new Error("Elige al menos cuatro jugadores.");
+    if(!registration&&courts>Math.floor(playerIds.length/4))throw new Error(`Con ${playerIds.length} jugadores puedes ocupar como máximo ${Math.floor(playerIds.length/4)} cancha(s).`);
     const tournament={name:get("name"),groupId:g.id,date:get("date"),playerIds,courts,format:get("format"),
       target:Number(get("target")||3),minutes:Number(get("minutes")||15),tier:get("tier"),generationMode:get("generationMode"),priority:get("priority")};
-    const generated=generateRounds({playerIds,courts,count,ratings:getRatings(store.data,"all"),mode:tournament.generationMode,priority:tournament.priority});
-    const result=await store.write("createTournament",{tournament,generated});
-    closeModal();currentView="torneos";selectedTournament=result.id;notify("Torneo creado con "+count+" rondas.");
+    const generated=registration?[]:generateRounds({playerIds,courts,count,ratings:getRatings(store.data,"all"),mode:tournament.generationMode,priority:tournament.priority});
+    const result=await store.write(registration?"createRegistration":"createTournament",{tournament,generated});
+    closeModal();currentView="torneos";selectedTournament=result.id;notify(registration?"Inscripciones abiertas.":"Torneo creado con "+count+" rondas.");
   }else if(form.dataset.form==="add-rounds"){
     const t=store.data.tournaments.find(t=>t.id===form.dataset.id);
     const previousRounds=store.data.rounds.filter(r=>r.tournamentId===t.id);
@@ -404,6 +422,8 @@ async function handleSubmit(form){
     const payload={matchId:form.dataset.id,scoreA:a===""?null:Number(a),scoreB:b===""?null:Number(b)};
     const match=store.data.matches.find(m=>m.id===payload.matchId);
     if(!match)throw new Error("Partido no encontrado.");
+    if(!store.demo&&(!navigator.onLine||forcedOffline||store.session?.offlineOnly)){enqueue(store,payload,match);notify("Marcador guardado en este dispositivo; pendiente de sincronizar.");return;}
+    if(queue(store).length)throw new Error("Sincroniza o revisa los resultados locales primero.");
     // Preview only the table, without treating the result as saved or modifying the store.
     const preview=store.data.matches.map(m=>m.id===match.id?{...m,scoreA:payload.scoreA,scoreB:payload.scoreB}:m);
     const table=$("#view .data-table tbody");
@@ -411,14 +431,41 @@ async function handleSubmit(form){
     if(table)table.innerHTML=standingsFor(t,preview).map((s,i)=>`<tr><td><span class="place ${i===0?"first":""}">${i+1}</span></td><td>${esc(nameById(s.playerId))}</td><td>${s.played}</td><td>${s.won}</td><td><strong>${s.points}</strong></td><td>${s.average.toFixed(2)}</td></tr>`).join("");
     const submit=form.querySelector('button[type="submit"]');
     if(submit){submit.disabled=true;submit.textContent="Guardando…";}
-    try{await store.write("saveScore",payload);}catch(error){if(table)table.innerHTML=oldTable;if(submit){submit.disabled=false;submit.textContent="Guardar resultado";}throw error;}
+    try{const saved=await store.write("saveScore",{...payload,expectedScore:scoreVersion(match)});undoScore={matchId:match.id,base:scoreVersion(saved),previous:scoreVersion(match),tournamentId:t.id};}catch(error){if(table)table.innerHTML=oldTable;if(submit){submit.disabled=false;submit.textContent="Guardar resultado";}throw error;}
     notify("Resultado guardado y sincronizado.");
   }
 }
 
 async function handleAction(target){
   const a=target.dataset.action,id=target.dataset.id;
+  if((forcedOffline||!navigator.onLine)&&!store.demo&&["finish-partial","finish-tournament","reopen-tournament","delete-group","delete-tournament","delete-season","revoke-organizer","create-profile-link","backup","audit","undo-score","undo-audit","join-registration","login","logout"].includes(a))return notify("Esta acción requiere conexión.",true);
+  if(queue(store).length&&["finish-partial","finish-tournament","delete-group","delete-tournament","logout","undo-score","undo-audit"].includes(a))return notify("Primero sincroniza o revisa los marcadores pendientes.",true);
   switch(a){
+    case "seasons-group":{const g=store.data.groups.find(g=>g.id===id);modal('Temporadas · '+g.name,`<form data-form="new-season" data-id="${esc(g.id)}"><div class="field"><label>Nombre</label><input name="name" required maxlength="80" placeholder="Liga invierno 2026"></div><div class="form-grid"><div class="field"><label>Inicio</label><input type="date" name="from" required></div><div class="field"><label>Fin</label><input type="date" name="to" required></div></div>${buttons('Crear temporada')}</form><hr/>${(g.seasons||[]).map(x=>`<div class="list-row"><span class="list-main">${esc(x.name)}<small>${esc(x.from)} — ${esc(x.to)}</small></span><button class="button button-text button-sm" data-action="delete-season" data-id="${esc(g.id)}" data-season="${esc(x.id)}">Eliminar</button></div>`).join('')||'<p>Sin temporadas todavía.</p>'}`);break;}
+    case "delete-season":if(confirm('¿Eliminar la definición de esta temporada? No se eliminarán torneos ni resultados.'))await task(async()=>{await store.write('deleteSeason',{groupId:id,seasonId:target.dataset.season});closeModal();notify('Temporada eliminada.');});break;
+    case "select-season":{const value=$('#seasonSelect').value,g=store.data.groups.find(g=>g.id===activeGroup),x=g?.seasons?.find(x=>x.id===value);if(x){seasonFrom=x.from;seasonTo=x.to;render();}break;}
+
+    case "start-registration":{const t=store.data.tournaments.find(x=>x.id===id),g=store.data.groups.find(g=>g.id===t.groupId);modal('Iniciar torneo',`<form data-form="start-registration" data-id="${esc(id)}"><div class="checkbox-grid">${store.data.players.filter(p=>p.active!==false&&g.memberIds.includes(p.id)).map(p=>`<label class="check-pill"><input type="checkbox" name="participants" value="${esc(p.id)}" ${t.playerIds.includes(p.id)?'checked':''}/>${esc(p.name)}</label>`).join('')}</div><div class="field"><label>Rondas</label><input name="count" type="number" min="1" max="60" value="6" required></div>${buttons('Generar rondas')}</form>`);break;}
+    case "join-registration":await task(async()=>{if(!personalLink)throw new Error('Abre tu enlace personal.');const r=await store.call('joinRegistration',{...personalLink,tournamentId:id,join:target.dataset.join==='true'},true);await store.applyDelta(r);notify(target.dataset.join==='true'?'Inscripción confirmada.':'Inscripción retirada.');});break;
+    case "round-notices":notices=!notices;if(notices&&'Notification' in window&&Notification.permission==='default')await Notification.requestPermission();render();notify(notices?'Avisos de próximas rondas activados mientras RALLY está abierto.':'Avisos desactivados.');break;
+
+    case "toggle-offline":forcedOffline=!forcedOffline;render();notify(forcedOffline?"Modo local activo. Captura marcadores y sincroniza al recuperar señal.":"Modo local desactivado. Revisa los marcadores pendientes.");if(!forcedOffline)syncNow();break;
+    case "install-app":if(installEvent){await installEvent.prompt();installEvent=null;}else modal("Instalar RALLY",'<p>En Android o escritorio abre el menú del navegador y selecciona Instalar aplicación. En iPhone, Safari → Compartir → Añadir a pantalla de inicio.</p>');break;
+    case "court-mode":courtMode=!courtMode;render();break;
+    case "quick-score":{const f=document.getElementById('score-'+id);if(f){document.querySelector(`input[form="score-${CSS.escape(id)}"][name="scoreA"]`).value=target.dataset.a;document.querySelector(`input[form="score-${CSS.escape(id)}"][name="scoreB"]`).value=target.dataset.b;f.requestSubmit();}break;}
+    case "share-tournament":{const url=location.origin+location.pathname+'#torneo/'+encodeURIComponent(id);modal("Compartir torneo",`<div class="field"><input readonly value="${esc(url)}"></div><button class="button" data-action="copy-tour" data-id="${esc(id)}">Copiar enlace</button><div id="tourQR" class="qr-box">Generando QR…</div>`);try{const {qrSvg}=await import('./qr.js');const el=$('#tourQR');if(el)el.innerHTML=qrSvg(url);}catch{if($('#tourQR'))$('#tourQR').textContent='QR no disponible. Copia el enlace.';}break;}
+    case "copy-tour":await navigator.clipboard.writeText(location.origin+location.pathname+'#torneo/'+encodeURIComponent(id));notify('Enlace copiado.');break;
+    case "undo-score":if(undoScore&&confirm('¿Deshacer el último marcador guardado en esta sesión?'))await task(async()=>{const u=undoScore;await store.write('saveScore',{matchId:u.matchId,scoreA:u.previous.scoreA,scoreB:u.previous.scoreB,expectedScore:u.base});undoScore=null;notify('Marcador restaurado.');});break;
+    case "review-queue":modal('Marcadores pendientes',queue(store).map(op=>`<div class="list-row"><span class="list-main">${esc(store.data.matches.find(m=>m.id===op.matchId)?teamName(store.data.matches.find(m=>m.id===op.matchId).teamA):op.matchId)} · ${op.scoreA??'–'} : ${op.scoreB??'–'}</span><button class="button button-outline button-sm" data-action="drop-queue" data-id="${esc(op.matchId)}">Descartar</button></div>`).join('')+'<p class="muted">Si otro organizador modificó el partido, compara el resultado antes de descartar o volver a capturarlo.</p><button class="button" data-action="sync-queue">Sincronizar</button>');break;
+    case "drop-queue":if(confirm('¿Descartar este marcador local sin enviarlo?')){drop(store,id);closeModal();render();}break;
+    case "sync-queue":await task(async()=>{if(!navigator.onLine||forcedOffline)throw new Error('Desactiva el modo local y recupera la conexión. Los marcadores permanecen en este dispositivo.');await flush(store);if($('#modal').open)closeModal();notify('Cola sincronizada.');});break;
+    case "season-apply":{const from=$('#seasonFrom').value,to=$('#seasonTo').value;if(!from||!to||from>to)return notify('Selecciona un periodo válido.',true);seasonFrom=from;seasonTo=to;render();break;}
+    case "season-reset":seasonFrom=seasonTo='';render();break;
+    case "player-stats":{const stats=pairStats(store.data,id,activeGroup),history=eloTimeline(store.data,id,activeGroup),m=medals(store.data,id,activeGroup);const rows=xs=>xs.map(x=>`<div class="list-row"><span class="list-main">${esc(nameById(x.id))}</span><span>${x.won}/${x.played} victorias · ${Math.round(100*x.won/x.played)}%</span></div>`).join('')||'<p>Sin partidos.</p>';const lo=Math.min(1500,...history.map(x=>x.elo))-10,hi=Math.max(1500,...history.map(x=>x.elo))+10;const pts=history.map((x,i)=>`${20+i*280/Math.max(1,history.length-1)},${110-90*(x.elo-lo)/(hi-lo)}`).join(' ');modal('Estadísticas · '+nameById(id),`<h3>Medallas</h3><p>🥇 ${m[0]} · 🥈 ${m[1]} · 🥉 ${m[2]}</p><h3>Evolución Elo</h3>${history.length?`<svg viewBox="0 0 320 130" width="100%" role="img" aria-label="Evolución Elo"><polyline points="${pts}" fill="none" stroke="#aafa78" stroke-width="3"/>${history.map((x,i)=>`<circle cx="${20+i*280/Math.max(1,history.length-1)}" cy="${110-90*(x.elo-lo)/(hi-lo)}" r="3" fill="#aafa78"/>`).join('')}</svg><p>${history[0].date}: ${history[0].elo} → ${history.at(-1).date}: ${history.at(-1).elo}</p>`:'<p>Sin historial.</p>'}<h3>Compañeros</h3>${rows(stats.partners)}<h3>Rivales</h3>${rows(stats.rivals)}`);break;}
+    case "backup":await task(async()=>{const r=await store.call('exportBackup',{});const blob=new Blob([JSON.stringify(r.value,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='RALLY-respaldo-'+today()+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notify('Respaldo privado descargado. No lo publiques.');});break;
+    case "audit":await task(async()=>{const r=await store.call('auditHistory',{});auditRecords=r.value;const fmt=x=>x?`${x.scoreA??'–'} : ${x.scoreB??'–'}`:'—';modal('Historial de cambios',auditRecords.map(x=>`<div class="card" style="margin-bottom:8px"><div class="list-row"><span class="list-main">${esc(x.action)} · ${esc(x.actor)}<small>${esc(x.created_at)}</small></span><span>Rev. ${x.revision}</span></div>${(x.changes||[]).filter(c=>c.kind==='matches'&&c.before&&c.after&&x.action==='saveScore').map(c=>`<p>${esc(fmt(c.before))} → ${esc(fmt(c.after))} <button class="button button-outline button-sm" data-action="undo-audit" data-rev="${x.revision}" data-id="${esc(c.id)}">Deshacer</button></p>`).join('')}</div>`).join('')||'<p>Sin cambios registrados todavía.</p>');});break;
+    case "undo-audit":{const row=auditRecords.find(x=>String(x.revision)===target.dataset.rev),c=row?.changes?.find(x=>x.id===id&&x.kind==='matches');if(c?.before&&c?.after&&confirm('¿Restaurar el marcador anterior? Solo se aplicará si nadie lo ha cambiado desde entonces.'))await task(async()=>{await store.write('saveScore',{matchId:id,scoreA:c.before.scoreA,scoreB:c.before.scoreB,expectedScore:c.after});closeModal();notify('Marcador anterior restaurado.');});break;}
+
     case "leave-profile":
       history.replaceState(null,"",location.pathname+location.search);
       personalLink=null;personalRecord=null;personalError="";render();break;
@@ -449,7 +496,7 @@ async function handleAction(target){
     case "navigate":setView(target.dataset.view);break;
     case "back-tournaments":setView("torneos");break;
     case "open-tournament":selectedTournament=id;currentView="torneos";render();window.scrollTo(0,0);break;
-    case "choose-group":activeGroup=id;currentView="inicio";render();break;
+    case "choose-group":activeGroup=id;seasonFrom=seasonTo="";currentView="inicio";render();break;
     case "close-modal":closeModal();break;
     case "add-player":modalNewPlayer();break;
     case "clean-players":modalCleanPlayers();break;
@@ -511,7 +558,7 @@ document.addEventListener("change",async event=>{
     }catch(error){event.target.value="";notify(error.message,true);}
   }
   if(event.target.id==="groupSelect"){
-    activeGroup=event.target.value;selectedTournament=null;render();
+    activeGroup=event.target.value;seasonFrom=seasonTo="";selectedTournament=null;render();
   }
   if(event.target.id==="tourGroup")renderTournamentMembers(event.target.value);
   if(event.target.id==="tourPriority")$("#priorityDescription").textContent=priorityDescriptions[event.target.value]||priorityDescriptions.balanced;
@@ -529,9 +576,9 @@ function showGoogleButton(){
   container.innerHTML=store.demo||store.session?"":'<button class="button button-outline button-sm" data-action="login">Iniciar sesión con Google</button>';
 }
 let syncPending=false,syncRunning=false;
-function safeToRender(){return !personalLink&&!document.hidden&&!$("#modal").open&&!working&&!$("#view input:focus")&&!$("#view select:focus")&&![...document.querySelectorAll("#view input[form]")].some(input=>input.value!==input.defaultValue);}
+function safeToRender(){return !personalLink&&!document.hidden&&!$("#modal").open&&!working&&!$("#view input:focus")&&!$("#view select:focus")&&!(currentView==="ranking"&&($("#seasonFrom")?.value!==seasonFrom||$("#seasonTo")?.value!==seasonTo))&&![...document.querySelectorAll("#view input[form]")].some(input=>input.value!==input.defaultValue);}
 async function syncNow(){
-  if(store.demo||personalLink)return;
+  if(store.demo||personalLink||forcedOffline||!navigator.onLine)return;
   syncPending=true;
   if(syncRunning||!safeToRender())return;
   syncRunning=true;
@@ -544,7 +591,7 @@ async function syncNow(){
 }
 async function boot(){
   try{
-    await store.initialize();await loadPersonalLink();
+    await store.initialize();await loadPersonalLink();openShared();
     store.onAccessChange=()=>{accessDirty=true;if(safeToRender())render();else syncPending=true;};
     store.startRealtime(()=>syncNow());
   }catch(error){
@@ -555,9 +602,13 @@ async function boot(){
   // Polling is a fallback if the realtime connection drops. Never replace fields while typing.
   setInterval(()=>syncNow(),Math.max(CONFIG.refreshSeconds,15)*1000);
   setInterval(()=>{if(syncPending&&safeToRender())syncNow();},1000);
-  setInterval(()=>{if(store.authSession&&safeToRender())store.refreshAccess().then(()=>{accessDirty=true;if(safeToRender())render();}).catch(()=>{});},60000);
+  setInterval(()=>{if(store.authSession&&navigator.onLine&&!forcedOffline&&safeToRender())store.refreshAccess().then(()=>{accessDirty=true;if(safeToRender())render();}).catch(()=>{});},60000);
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)syncNow();});
-  window.addEventListener("online",()=>syncNow());
+  window.addEventListener("online",async()=>{if(!store.demo&&!store.client){location.reload();return;}if(queue(store).length&&!working&&!personalLink&&!forcedOffline){await task(async()=>{await flush(store);notify("Marcadores locales sincronizados.");});}await syncNow();});
 }
-window.addEventListener("hashchange",()=>loadPersonalLink());
+function openShared(){const m=location.hash.match(/^#torneo\/([^/]+)$/);if(m&&store.data.tournaments.some(t=>t.id===m[1])){currentView='torneos';selectedTournament=m[1];render();}}
+window.addEventListener("hashchange",async()=>{await loadPersonalLink();openShared();});
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e;});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(console.warn);
+window.addEventListener('offline',()=>{if(!personalLink&&!working)render();});
 boot();
