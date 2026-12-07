@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
   <meta name="theme-color" content="#0b101b"/>
   <meta name="description" content="Organiza tus Americanos de pádel, crea grupos, consulta rankings y registra partidos."/>
-  <title>Rally 2.1 · Pádel Club</title>
+  <title>Rally 2.1.2 · Pádel Club</title>
+  <script>(()=>{const u=new URL(location.href);if(u.searchParams.get('gestionar')==='1'||u.hash.startsWith('#mi-perfil/'))return;let id=u.searchParams.get('torneo');const m=u.hash.match(/^#torneo\/([^/]+)$/);if(m){try{id=decodeURIComponent(m[1]);}catch{return;}}if(id){const target=new URL('./espectador.html',u);target.searchParams.set('torneo',id);location.replace(target.href);}})();</script>
   <link rel="manifest" href="./manifest.webmanifest"/>
   <link rel="apple-touch-icon" href="./icon-192.png"/>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml"/>
