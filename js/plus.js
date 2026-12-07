@@ -29,5 +29,5 @@ export function seasonRanking(data,group,from,to){
 }
 
 // Public tournament links contain only the tournament ID, never profile credentials.
-export function tournamentUrl(id,base){const u=new URL(base);u.search='';u.hash='';u.searchParams.set('torneo',id);return u.href;}
+export function tournamentUrl(id,base){const u=new URL('./espectador.html',base);u.searchParams.set('torneo',id);return u.href;}
 export function sharedTournamentId(base){const u=new URL(base);if(u.hash.startsWith('#mi-perfil/'))return null;const m=u.hash.match(/^#torneo\/([^/]+)$/);if(m){try{return decodeURIComponent(m[1]);}catch{return null;}}return u.searchParams.get('torneo')||null;}
