@@ -1,5 +1,5 @@
 import {queue,enqueue,drop,overlay,flush} from "./offline.js";
-import {pendingRound,pairStats,eloTimeline,medals,seasonRanking,scoreVersion} from "./plus.js";
+import {tournamentUrl,sharedTournamentId,pendingRound,pairStats,eloTimeline,medals,seasonRanking,scoreVersion} from "./plus.js";
 import {CONFIG,isConfigured} from "../config.js";
 import {PadelStore} from "./data.js";
 import {generateRounds} from "./scheduler.js";
@@ -86,7 +86,7 @@ async function task(fn){
 function filteredTournaments(){return [...store.data.tournaments].filter(t=>activeGroup==="all"||t.groupId===activeGroup)
   .sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt.localeCompare(a.createdAt));}
 function groupName(id){return store.data.groups.find(g=>g.id===id)?.name||"Grupo";}
-function setView(view){currentView=view;selectedTournament=null;render();window.scrollTo({top:0,behavior:"smooth"});}
+function setView(view){if(sharedTournamentId(location.href)&&!personalLink){const u=new URL(location.href);u.searchParams.delete("torneo");if(u.hash.startsWith("#torneo/"))u.hash="";history.replaceState(history.state,"",u.href);}currentView=view;selectedTournament=null;render();window.scrollTo({top:0,behavior:"smooth"});}
 function groupOptions(includeAll=true){return `${includeAll?'<option value="all">Todos los grupos</option>':''}${store.data.groups.filter(g=>g.active!==false).map(g=>`<option value="${esc(g.id)}" ${activeGroup===g.id?"selected":""}>${esc(g.name)}</option>`).join("")}`;}
 
 function render(){
@@ -211,10 +211,12 @@ function detailView(id){
 }
 
 function rankingView(){
+  const seasonGroup=store.data.groups.find(g=>g.id===activeGroup);
+  const seasonName=seasonGroup?.seasons?.find(x=>x.from===seasonFrom&&x.to===seasonTo)?.name;
   const rows=(seasonFrom&&seasonTo?seasonRanking(store.data,activeGroup,seasonFrom,seasonTo):historicalRanking(store.data,activeGroup)).filter(r=>store.data.groups.some(g=>g.memberIds.includes(r.playerId))||r.tournaments>0);
   const ratings=getRatings(store.data,activeGroup);
-  return `<div class="section-heading"><div><div class="eyebrow">EL CIRCUITO</div><h1>Ranking histórico</h1>
-    <p class="section-description">${seasonFrom?"Liga / temporada: suma de todos los torneos finalizados dentro del periodo elegido.":"Inspirado en FIP: mejores 22 torneos de las últimas 52 semanas. Escala de puntos amateur."}</p></div><span class="tag gold">${seasonFrom?"Periodo seleccionado":"Temporada móvil"}</span></div><div class="card row wrap" style="margin-bottom:12px">${activeGroup!=="all"?`<select id="seasonSelect"><option value="">Elegir temporada</option>${(store.data.groups.find(g=>g.id===activeGroup)?.seasons||[]).map(x=>`<option value="${esc(x.id)}" ${seasonFrom===x.from&&seasonTo===x.to?"selected":""}>${esc(x.name)}</option>`).join("")}</select><button class="button button-outline" data-action="select-season">Ver temporada</button>`:""}<label>Desde <input type="date" id="seasonFrom" value="${esc(seasonFrom)}"></label><label>Hasta <input type="date" id="seasonTo" value="${esc(seasonTo)}"></label><button class="button button-outline" data-action="season-apply">Filtrar periodo</button><button class="button button-text" data-action="season-reset">52 semanas</button></div>
+  return `<div class="section-heading"><div><div class="eyebrow">EL CIRCUITO</div><h1>${seasonFrom&&seasonTo?esc(seasonName||"Ranking del periodo"):"Ranking histórico"}</h1>
+    <p class="section-description">${seasonFrom?"Liga / temporada: suma de todos los torneos finalizados dentro del periodo elegido.":"Inspirado en FIP: mejores 22 torneos de las últimas 52 semanas. Escala de puntos amateur."}</p></div><span class="tag gold">${seasonFrom?"Periodo seleccionado":"Temporada móvil"}</span></div><div class="card row wrap" style="margin-bottom:12px">${activeGroup!=="all"?`<select id="seasonSelect"><option value="">Elegir temporada</option>${(store.data.groups.find(g=>g.id===activeGroup)?.seasons||[]).map(x=>`<option value="${esc(x.id)}" ${seasonFrom===x.from&&seasonTo===x.to?"selected":""}>${esc(x.name)}</option>`).join("")}</select><button class="button button-outline" data-action="select-season">Ver temporada</button>${canEditGroup(activeGroup)?`<button class="button" data-action="seasons-group" data-id="${esc(activeGroup)}">+ Gestionar temporadas</button>`:""}`:""}<label>Desde <input type="date" id="seasonFrom" value="${esc(seasonFrom)}"></label><label>Hasta <input type="date" id="seasonTo" value="${esc(seasonTo)}"></label><button class="button button-outline" data-action="season-apply">Filtrar periodo</button><button class="button button-text" data-action="season-reset">52 semanas</button></div>
     <div class="card"><div class="table-scroll"><table class="data-table"><thead><tr><th>Pos.</th><th>Jugador</th><th>Torneos</th><th>Puntos ranking</th><th>Nivel Elo</th></tr></thead><tbody>
     ${rows.map((r,i)=>`<tr><td><span class="place ${i===0?"first":""}">${r.tournaments?i+1:"—"}</span></td><td><strong>${esc(r.name)}</strong></td><td>${r.tournaments}</td>
       <td><strong class="highlight">${r.points}</strong></td><td>${Math.round(ratings[r.playerId]||1500)}</td></tr>`).join("")}
@@ -453,8 +455,8 @@ async function handleAction(target){
     case "install-app":if(installEvent){await installEvent.prompt();installEvent=null;}else modal("Instalar RALLY",'<p>En Android o escritorio abre el menú del navegador y selecciona Instalar aplicación. En iPhone, Safari → Compartir → Añadir a pantalla de inicio.</p>');break;
     case "court-mode":courtMode=!courtMode;render();break;
     case "quick-score":{const f=document.getElementById('score-'+id);if(f){document.querySelector(`input[form="score-${CSS.escape(id)}"][name="scoreA"]`).value=target.dataset.a;document.querySelector(`input[form="score-${CSS.escape(id)}"][name="scoreB"]`).value=target.dataset.b;f.requestSubmit();}break;}
-    case "share-tournament":{const url=location.origin+location.pathname+'#torneo/'+encodeURIComponent(id);modal("Compartir torneo",`<div class="field"><input readonly value="${esc(url)}"></div><button class="button" data-action="copy-tour" data-id="${esc(id)}">Copiar enlace</button><div id="tourQR" class="qr-box">Generando QR…</div>`);try{const {qrSvg}=await import('./qr.js');const el=$('#tourQR');if(el)el.innerHTML=qrSvg(url);}catch{if($('#tourQR'))$('#tourQR').textContent='QR no disponible. Copia el enlace.';}break;}
-    case "copy-tour":await navigator.clipboard.writeText(location.origin+location.pathname+'#torneo/'+encodeURIComponent(id));notify('Enlace copiado.');break;
+    case "share-tournament":{const url=tournamentUrl(id,location.href);modal("Compartir torneo",`<div class="field"><input readonly value="${esc(url)}"></div><button class="button" data-action="copy-tour" data-id="${esc(id)}">Copiar enlace</button><div id="tourQR" class="qr-box">Generando QR…</div>`);try{const {qrSvg}=await import('./qr.js');const el=$('#tourQR');if(el)el.innerHTML=qrSvg(url);}catch{if($('#tourQR'))$('#tourQR').textContent='QR no disponible. Copia el enlace.';}break;}
+    case "copy-tour":await navigator.clipboard.writeText(tournamentUrl(id,location.href));notify('Enlace copiado.');break;
     case "undo-score":if(undoScore&&confirm('¿Deshacer el último marcador guardado en esta sesión?'))await task(async()=>{const u=undoScore;await store.write('saveScore',{matchId:u.matchId,scoreA:u.previous.scoreA,scoreB:u.previous.scoreB,expectedScore:u.base});undoScore=null;notify('Marcador restaurado.');});break;
     case "review-queue":modal('Marcadores pendientes',queue(store).map(op=>`<div class="list-row"><span class="list-main">${esc(store.data.matches.find(m=>m.id===op.matchId)?teamName(store.data.matches.find(m=>m.id===op.matchId).teamA):op.matchId)} · ${op.scoreA??'–'} : ${op.scoreB??'–'}</span><button class="button button-outline button-sm" data-action="drop-queue" data-id="${esc(op.matchId)}">Descartar</button></div>`).join('')+'<p class="muted">Si otro organizador modificó el partido, compara el resultado antes de descartar o volver a capturarlo.</p><button class="button" data-action="sync-queue">Sincronizar</button>');break;
     case "drop-queue":if(confirm('¿Descartar este marcador local sin enviarlo?')){drop(store,id);closeModal();render();}break;
@@ -479,7 +481,7 @@ async function handleAction(target){
       if(!confirm(`Se generará un acceso nuevo para ${nameById(id)}. Si ya tenía uno, dejará de funcionar. ¿Continuar?`))break;
       await task(async()=>{
         const result=await store.write("createProfileLink",{playerId:id});
-        sharedLink=location.href.split("#")[0]+"#mi-perfil/"+encodeURIComponent(id)+"/"+result.accessToken;
+        sharedLink=location.origin+location.pathname+"#mi-perfil/"+encodeURIComponent(id)+"/"+result.accessToken;
         modal("Acceso de "+nameById(id),`<p>Envía este enlace <b>solamente a ${esc(nameById(id))}</b>, por ejemplo por WhatsApp. Podrá agregar foto, indicar su edad y modificar sus datos sin correo ni contraseña.</p>
           <div class="field"><label>Enlace privado de edición</label><input id="generatedProfileLink" readonly value="${esc(sharedLink)}"/></div>
           <p class="muted small">⚠️ Quien tenga este enlace podrá editar el perfil. Si se comparte por error, genera uno nuevo para invalidar el anterior.</p>
@@ -606,7 +608,7 @@ async function boot(){
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)syncNow();});
   window.addEventListener("online",async()=>{if(!store.demo&&!store.client){location.reload();return;}if(queue(store).length&&!working&&!personalLink&&!forcedOffline){await task(async()=>{await flush(store);notify("Marcadores locales sincronizados.");});}await syncNow();});
 }
-function openShared(){const m=location.hash.match(/^#torneo\/([^/]+)$/);if(m&&store.data.tournaments.some(t=>t.id===m[1])){currentView='torneos';selectedTournament=m[1];render();}}
+function openShared(){if(personalLink)return;const id=sharedTournamentId(location.href);if(!id)return;const t=store.data.tournaments.find(t=>t.id===id);if(t){currentView='torneos';activeGroup=t.groupId;selectedTournament=t.id;render();}else{notify('No se encontró el torneo compartido. Comprueba que exista y que tengas conexión.',true);}}
 window.addEventListener("hashchange",async()=>{await loadPersonalLink();openShared();});
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e;});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(console.warn);

@@ -27,3 +27,7 @@ export function seasonRanking(data,group,from,to){
  const eligible=data.players.filter(p=>group==='all'||data.groups.find(g=>g.id===group)?.memberIds.includes(p.id)||scores.has(p.id));
  return eligible.map(p=>{const results=scores.get(p.id)||[];return {playerId:p.id,name:p.name,points:results.reduce((n,r)=>n+r.points,0),tournaments:results.length,results};}).sort((a,b)=>b.points-a.points||b.tournaments-a.tournaments||a.name.localeCompare(b.name,'es'));
 }
+
+// Public tournament links contain only the tournament ID, never profile credentials.
+export function tournamentUrl(id,base){const u=new URL(base);u.search='';u.hash='';u.searchParams.set('torneo',id);return u.href;}
+export function sharedTournamentId(base){const u=new URL(base);if(u.hash.startsWith('#mi-perfil/'))return null;const m=u.hash.match(/^#torneo\/([^/]+)$/);if(m){try{return decodeURIComponent(m[1]);}catch{return null;}}return u.searchParams.get('torneo')||null;}
