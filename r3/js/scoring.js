@@ -1,14 +1,16 @@
 export const RANK_POINTS = [100, 70, 50, 35, 25, 20, 15, 12, 10, 8, 6, 5, 4, 3, 2, 1];
 export const TIERS = { social: 1, liga: 1.5, especial: 2 };
 
-export function isScoreValid(tournament, a, b) {
+export function isScoreValid(tournament, a, b, match) {
+  if (tournament.status === "cancelled" || tournament.status === "draft") return false;
+  const target=match?.target??tournament.target;
   if (!Number.isInteger(Number(a)) || !Number.isInteger(Number(b))) return false;
   if (a === "" || b === "" || a === null || b === null) return false;
   const x = Number(a), y = Number(b);
   if (x < 0 || y < 0 || x > 999 || y > 999) return false;
   if (tournament.format === "timed") return true;
-  return (x === tournament.target && y < tournament.target) ||
-         (y === tournament.target && x < tournament.target);
+  return (x === target && y < target) ||
+         (y === target && x < target);
 }
 
 export function standingsFor(tournament, matches) {
@@ -17,7 +19,7 @@ export function standingsFor(tournament, matches) {
     points: 0, against: 0, differential: 0, average: 0,
   }]));
   for (const match of matches.filter(m => m.tournamentId === tournament.id)) {
-    if (!isScoreValid(tournament, match.scoreA, match.scoreB)) continue;
+    if (!isScoreValid(tournament, match.scoreA, match.scoreB, match)) continue;
     const sa = Number(match.scoreA), sb = Number(match.scoreB);
     [[match.teamA, sa, sb], [match.teamB, sb, sa]].forEach(([team, forPts, against]) => {
       team.forEach(id => {
@@ -74,7 +76,7 @@ export function getRatings(data, groupId="all") {
     const matches = data.matches.filter(m => m.tournamentId === tournament.id)
       .sort((a,b) => (a.roundNumber-b.roundNumber) || (a.court-b.court));
     for (const m of matches) {
-      if (!isScoreValid(tournament, m.scoreA, m.scoreB)) continue;
+      if (!isScoreValid(tournament, m.scoreA, m.scoreB, m)) continue;
       const avA = (ratings[m.teamA[0]] + ratings[m.teamA[1]])/2;
       const avB = (ratings[m.teamB[0]] + ratings[m.teamB[1]])/2;
       const expectedA = 1/(1+Math.pow(10,(avB-avA)/400));
@@ -94,7 +96,7 @@ export function playerHistory(data, id, groupId="all") {
   let played=0, won=0, points=0;
   for (const m of matches) {
     const t = tours.find(t=>t.id===m.tournamentId);
-    if (!isScoreValid(t,m.scoreA,m.scoreB)) continue;
+    if (!isScoreValid(t,m.scoreA,m.scoreB,m)) continue;
     const first=m.teamA.includes(id), own=Number(first?m.scoreA:m.scoreB), theirs=Number(first?m.scoreB:m.scoreA);
     played++; won+=Number(own>theirs); points+=own;
   }
