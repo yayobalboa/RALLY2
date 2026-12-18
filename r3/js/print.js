@@ -1,4 +1,4 @@
-// RALLY 3.0.7 — client-side printable score sheets. No network or database writes.
+// RALLY 3.0.8 — client-side printable score sheets. No network or database writes.
 // The PDF pages are rendered at 216 dpi, preserving Spanish accents and system fonts.
 import {isScoreValid} from './scoring.js';
 
@@ -280,4 +280,98 @@ export function pdfFilename(tournament){
     .normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,65)||'reta';
   const date=clean(tournament.date).replace(/[^\d-]/g,'').slice(0,10);
   return 'RALLY-'+venue+(date?'-'+date:'')+'.pdf';
+}
+
+
+// Individual points, by actual round, using the same validity rule and
+// locally overlaid scores as the live classification. A pair's score is
+// credited to BOTH players; pending and rest are never recorded as zero.
+export function buildRoundReport(tournament,roundRecords,matches,playerName=()=> 'Jugador'){
+  const rs=(roundRecords||[]).filter(r=>r.tournamentId===tournament.id);
+  const ms=(matches||[]).filter(m=>m.tournamentId===tournament.id);
+  const number=v=>{const n=Number(v);return Number.isInteger(n)&&n>0?n:null;};
+  const byId=new Map(rs.map(r=>[r.id,number(r.number)]));
+  const roundOf=m=>byId.get(m.roundId)??number(m.roundNumber);
+  const roundNumbers=unique([...rs.map(r=>number(r.number)),...ms.map(roundOf)].filter(n=>n!==null)).sort(sortNum);
+  const ids=unique([...(tournament.playerIds||[]),...(tournament.activePlayerIds||[]),...rs.flatMap(r=>r.rests||[]),...ms.flatMap(m=>[...(m.teamA||[]),...(m.teamB||[])])]);
+  const index=new Map(roundNumbers.map((n,i)=>[n,i]));
+  const rows=ids.map(id=>({id,name:clean(playerName(id))||'Jugador',played:0,total:0,cells:roundNumbers.map(()=>({scheduled:0,played:0,points:0}))}));
+  const byPlayer=new Map(rows.map(r=>[r.id,r]));
+  for(const m of ms){
+    const ri=index.get(roundOf(m));
+    if(ri===undefined)continue;
+    const valid=isScoreValid(tournament,m.scoreA,m.scoreB,m);
+    for(const [team,score] of [[m.teamA,m.scoreA],[m.teamB,m.scoreB]]){
+      for(const id of unique(team||[])){
+        const row=byPlayer.get(id),cell=row.cells[ri];
+        cell.scheduled++;
+        if(valid){const pts=Number(score);cell.played++;cell.points+=pts;row.played++;row.total+=pts;}
+      }
+    }
+  }
+  rows.sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name,'es',{sensitivity:'base'})||String(a.id).localeCompare(String(b.id)));
+  const roundTotals=roundNumbers.map((_,i)=>rows.reduce((sum,r)=>sum+r.cells[i].points,0));
+  const total=roundTotals.reduce((a,b)=>a+b,0);
+  return {roundNumbers,rows,roundTotals,total};
+}
+export function reportCellLabel(cell){
+  if(!cell.scheduled)return '—';
+  if(!cell.played)return '…';
+  return cell.played<cell.scheduled?cell.points+'…':String(cell.points);
+}
+export function roundReportFilename(tournament){
+  return pdfFilename(tournament).replace(/\.pdf$/i,'-puntos-por-ronda.pdf');
+}
+
+// Separate, single-page Letter landscape report. Navy heading and grid,
+// alternating pale-blue rows, bold sum column and individual round totals.
+export async function createRoundReportPdf(tournament,roundRecords,matches,options={}){
+  const report=buildRoundReport(tournament,roundRecords,matches,options.playerName);
+  if(!report.roundNumbers.length||!report.rows.length)throw new Error('No hay rondas disponibles para el reporte.');
+  const canvas=document.createElement('canvas');
+  canvas.width=LETTER.width*SCALE;canvas.height=LETTER.height*SCALE;
+  const ctx=canvas.getContext('2d');
+  ctx.scale(SCALE,SCALE);
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,LETTER.width,LETTER.height);
+  const navy='#082653',grid='#21466d',blue='#dbeaf7',dark='#172c46';
+  const left=24,right=LETTER.width-24,W=right-left,top=57;
+  const venue=clean(tournament.venue)||clean(options.clubName)||'RALLY';
+  ink(ctx,'Puntos por ronda',left,25,W*.45,18,true,'left',navy);
+  const sub=clean(tournament.name)||'Reta';
+  ink(ctx,sub+' · '+(tournament.status==='finished'?'Final':'En vivo'),left,43,W*.55,10,false,'left',dark);
+  ink(ctx,venue,right,25,W*.52,15,true,'right',navy);
+  ink(ctx,printableDate(tournament.date),right,43,W*.42,10,false,'right',dark);
+  const n=report.roundNumbers.length;
+  const nameW=Math.min(180,Math.max(120,W*.22)),jjW=Math.min(55,W*.075),sumW=Math.min(62,W*.085);
+  const roundW=(W-nameW-jjW-sumW)/n;
+  const widths=[nameW,jjW,sumW,...Array(n).fill(roundW)];
+  const xs=[left];for(const w of widths)xs.push(xs.at(-1)+w);
+  const count=report.rows.length+2;
+  const rowH=Math.min(37,(LETTER.height-top-55)/count);
+  const fontSize=Math.min(16,rowH*.56);
+  const pad=Math.min(10,nameW*.06);
+  const box=(j,i,value,bold=false,foreground=dark)=>{
+    const width=widths[j],x=xs[j],y=top+i*rowH;
+    const inset=j===0?pad:Math.min(4,width*.12);
+    const size=Math.min(fontSize,j===0?fontSize:Math.max(.25,width*.75));
+    ink(ctx,value,j===0?x+inset:x+width/2,y+rowH/2,width-2*inset,size,bold,j===0?'left':'center',foreground);
+  };
+  const headers=['Player','JJ','Sum',...report.roundNumbers];
+  ctx.fillStyle=navy;ctx.fillRect(left,top,W,rowH);
+  headers.forEach((v,j)=>box(j,0,v,true,'#fff'));
+  report.rows.forEach((r,i)=>{
+    ctx.fillStyle=i%2===0?blue:'#fff';ctx.fillRect(left,top+(i+1)*rowH,W,rowH);
+    [r.name,r.played,r.total,...r.cells.map(reportCellLabel)].forEach((v,j)=>box(j,i+1,v,j===2));
+  });
+  const fi=count-1;
+  ctx.fillStyle=blue;ctx.fillRect(left,top+fi*rowH,W,rowH);
+  ['Total','',report.total,...report.roundTotals].forEach((v,j)=>box(j,fi,v,true,navy));
+  const bottom=top+count*rowH;
+  const weight=Math.min(.85,rowH*.10,roundW*.09);
+  for(let i=1;i<=count;i++)line(ctx,left,top+i*rowH,right,top+i*rowH,grid,weight);
+  for(const x of xs){line(ctx,x,top+rowH,x,bottom,grid,weight);line(ctx,x,top,x,top+rowH,'#e4edf9',weight);}
+  rect(ctx,left,top,W,bottom-top,grid,weight);
+  ink(ctx,'JJ: partidos jugados   ·   Sum: puntos acumulados   ·   —: no jugó   ·   …: marcador pendiente',left,bottom+13,W,9,false,'left',dark);
+  if(options.pendingSync)ink(ctx,'Incluye marcadores locales pendientes de sincronizar.',left,bottom+27,W,9,true,'left',dark);
+  try{return makePdf([await canvasJpeg(canvas)]);}finally{canvas.width=canvas.height=1;}
 }
