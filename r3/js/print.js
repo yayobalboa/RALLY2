@@ -1,4 +1,4 @@
-// RALLY 3.0.5 — client-side printable score sheets. No network or database writes.
+// RALLY 3.0.6 — client-side printable score sheets. No network or database writes.
 // The PDF pages are rendered at 216 dpi, preserving Spanish accents and system fonts.
 import {isScoreValid} from './scoring.js';
 
