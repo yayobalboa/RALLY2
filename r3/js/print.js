@@ -1,4 +1,4 @@
-// RALLY 3.0.4 — client-side printable score sheets. No network or database writes.
+// RALLY 3.0.5 — client-side printable score sheets. No network or database writes.
 // The PDF pages are rendered at 216 dpi, preserving Spanish accents and system fonts.
 import {isScoreValid} from './scoring.js';
 
@@ -12,64 +12,50 @@ const validCourt = value => Number.isInteger(Number(value)) && Number(value)>0;
 const sortNum = (a,b) => a-b;
 const unique = a => [...new Set(a)];
 
-// Always one real US Letter page. Compare column counts and contiguous court
-// segments to use as much writing space as the fixed paper size allows.
+// Exactly one vertical panel per court, all on one US Letter page.
+// The same round stays horizontally aligned even if other courts have no match.
 function panelDimensions(width){
   const roundW=Math.min(32,width*.155),scoreW=Math.min(36,width*.145);
   return {roundW,scoreW,teamW:(width-roundW-2*scoreW)/2};
+}
+
+export function printableCourts(tournament,matches){
+  const count=Number(tournament.courts);
+  const declared=Number.isInteger(count)&&count>0&&count<=100
+    ? Array.from({length:count},(_,i)=>i+1):[];
+  const actual=matches.filter(m=>m.tournamentId===tournament.id&&validCourt(m.court))
+    .map(m=>Number(m.court));
+  return unique([...declared,...actual]).sort(sortNum);
 }
 
 export function printablePages(tournament,matches,{pendingOnly=false}={}){
   const ms=matches.filter(m=>m.tournamentId===tournament.id &&
     (!pendingOnly || !isScoreValid(tournament,m.scoreA,m.scoreB,m)));
   if(!ms.length)return [];
-  const byCourt=new Map(),seen=new Set();
+  const lookup=new Map();
   for(const m of ms){
     const court=Number(m.court),number=Number(m.roundNumber);
     if(!validCourt(m.court)||!Number.isInteger(number)||number<1)
       throw new Error('Hay un partido sin cancha o número de ronda válido. Revisa la programación.');
     const key=court+':'+number;
-    if(seen.has(key))throw new Error('Hay dos partidos en la misma cancha y ronda. Revisa la programación antes de imprimir.');
-    seen.add(key);
-    if(!byCourt.has(court))byCourt.set(court,[]);
-    byCourt.get(court).push({number,match:m});
+    if(lookup.has(key))throw new Error('Hay dos partidos en la misma cancha y ronda. Revisa la programación antes de imprimir.');
+    lookup.set(key,m);
   }
-  const courts=[...byCourt.keys()].sort(sortNum);
-  const lists=courts.map(court=>({court,rows:byCourt.get(court).sort((a,b)=>a.number-b.number)}));
-  const maxRows=Math.max(...lists.map(c=>c.rows.length));
-  // A bounded search suffices even when many rounds have been appended.
-  const chunkSizes=unique(Array.from({length:Math.min(maxRows,48)},(_,i)=>Math.ceil(maxRows/(i+1))));
-  let best=null;
-  const W=LETTER.width-2*MARGIN;
-  for(const size of chunkSizes){
-    const panels=lists.flatMap(({court,rows})=>{
-      const n=Math.ceil(rows.length/size);
-      // Balance segment lengths so a nearly empty last column does not waste space.
-      return Array.from({length:n},(_,i)=>({
-        court,part:i+1,parts:n,rows:rows.slice(Math.floor(i*rows.length/n),Math.floor((i+1)*rows.length/n))
-      }));
-    });
-    for(let columns=1;columns<=Math.min(16,panels.length);columns++){
-      const bands=[];
-      for(let i=0;i<panels.length;i+=columns)bands.push(panels.slice(i,i+columns));
-      const maxima=bands.map(b=>Math.max(...b.map(p=>p.rows.length)));
-      const totalRows=maxima.reduce((a,b)=>a+b,0);
-      const gap=Math.min(5,BODY_HEIGHT/(8*bands.length));
-      const h=BODY_HEIGHT-gap*(bands.length-1);
-      const headH=Math.min(30,h/(totalRows+bands.length)*.9);
-      const rowH=Math.min(42,(h-headH*bands.length)/totalRows);
-      const panelW=W/columns;
-      const {teamW,scoreW}=panelDimensions(panelW);
-      const pad=Math.min(7,teamW*.085);
-      const fontSize=Math.min(columns===1?15:12.5,rowH*.34,(teamW-2*pad)/6.2);
-      const writingSpace=Math.min(rowH,scoreW,36);
-      const value=fontSize+writingSpace*.085-panels.length*.004-bands.length*.025;
-      if(!best||value>best.value){
-        best={value,columns,bands,maxima,panelW,headH,rowH,gap,fontSize};
-      }
-    }
-  }
-  return [best];
+  const courts=printableCourts(tournament,matches);
+  const rounds=unique(ms.map(m=>Number(m.roundNumber))).sort(sortNum);
+  const panels=courts.map(court=>({court,rows:rounds.map(number=>({
+    number,match:lookup.get(court+':'+number)||null
+  }))}));
+  const columns=courts.length,panelW=(LETTER.width-2*MARGIN)/columns;
+  const n=rounds.length,headH=Math.min(30,Math.max(18,BODY_HEIGHT/(n+1)*.9));
+  const rowH=Math.min(42,(BODY_HEIGHT-headH)/n);
+  const {teamW}=panelDimensions(panelW),pad=Math.min(7,teamW*.085);
+  // For crowded rows and sufficiently wide columns, print the pair on a single
+  // line rather than splitting the court; full names are still retained.
+  const inlinePairs=rowH<24&&panelW>=150;
+  const fontSize=inlinePairs?Math.min(12.5,rowH*.69,(teamW-2*pad)/8)
+    :Math.min(columns===1?15:12.5,rowH*.34,(teamW-2*pad)/6.2);
+  return [{columns,panels,rounds,panelW,headH,rowH,fontSize,inlinePairs}];
 }
 
 export function printableDate(value) {
@@ -128,50 +114,58 @@ function drawPage(canvas,p,pageIndex,total,info,logo){
   line(ctx,MARGIN,78,headingX,78,'#222',1.15);
   ink(ctx,info.tournamentName,MARGIN,92,W*.61,11,true);
   ink(ctx,info.pendingOnly?'Solo partidos pendientes':'Todos los partidos',headingX,92,W*.38,10,false,'right');
-  const {headH,rowH,panelW,gap,fontSize}=p;
+  const {headH,rowH,panelW,fontSize,inlinePairs}=p;
   const {roundW,scoreW,teamW}=panelDimensions(panelW);
   const weight=Math.min(.65,rowH*.1,panelW*.012);
   const pad=Math.min(7,teamW*.085);
-  let top=BODY_TOP;
-  for(let bi=0;bi<p.bands.length;bi++){
-    const band=p.bands[bi],n=p.maxima[bi];
-    for(let ci=0;ci<band.length;ci++){
-      const panel=band[ci];
-      const left=MARGIN+ci*panelW,right=left+panelW;
-      const a=left+roundW,scoreA=a+teamW,b=scoreA+scoreW,scoreB=b+teamW;
-      const bottom=top+headH+rowH*n;
-      ctx.fillStyle='#f0f0f0';ctx.fillRect(left,top,panelW,headH);
-      const label=clean(info.courtLabels[panel.court])||'CANCHA '+panel.court;
-      const header=panel.parts===1?label:label+' · '+panel.rows[0].number+'-'+panel.rows.at(-1).number;
-      const headPad=Math.min(6,panelW*.05);
-      ink(ctx,header,left+panelW/2,top+headH/2,panelW-2*headPad,Math.min(15,headH*.58),true,'center');
-      rect(ctx,left,top,panelW,bottom-top,'#333',weight);
-      line(ctx,left,top+headH,right,top+headH,'#333',weight);
-      for(const x of [a,scoreA,b,scoreB])line(ctx,x,top+headH,x,bottom,'#555',weight);
-      for(let ri=0;ri<n;ri++){
-        const r=panel.rows[ri],m=r?.match,y=top+headH+ri*rowH;
-        if(ri)line(ctx,left,y,right,y,'#555',weight);
-        if(!m)continue;
-        const roundPad=Math.min(3,roundW*.12);
-        const isTarget=info.format==='firstTo';
+  const top=BODY_TOP,n=p.rounds.length,bottom=top+headH+rowH*n;
+  for(let ci=0;ci<p.panels.length;ci++){
+    const panel=p.panels[ci];
+    const left=MARGIN+ci*panelW,right=left+panelW;
+    const a=left+roundW,scoreA=a+teamW,b=scoreA+scoreW,scoreB=b+teamW;
+    ctx.fillStyle='#f0f0f0';ctx.fillRect(left,top,panelW,headH);
+    const label=clean(info.courtLabels[panel.court])||'CANCHA '+panel.court;
+    const headPad=Math.min(6,panelW*.05);
+    ink(ctx,label,left+panelW/2,top+headH/2,panelW-2*headPad,Math.min(15,headH*.58),true,'center');
+    rect(ctx,left,top,panelW,bottom-top,'#333',weight);
+    line(ctx,left,top+headH,right,top+headH,'#333',weight);
+    for(const x of [a,scoreA,b,scoreB])line(ctx,x,top+headH,x,bottom,'#555',weight);
+    for(let ri=0;ri<n;ri++){
+      const r=panel.rows[ri],m=r.match,y=top+headH+ri*rowH;
+      if(ri)line(ctx,left,y,right,y,'#555',weight);
+      const roundPad=Math.min(3,roundW*.12);
+      const isTarget=m&&info.format==='firstTo';
+      if(inlinePairs){
+        const roundLabel=isTarget?r.number+' · a'+(m.target??info.target):String(r.number);
+        ink(ctx,roundLabel,left+roundW/2,y+rowH/2,roundW-2*roundPad,Math.min(9,rowH*.57),true,'center');
+      }else{
         ink(ctx,r.number,left+roundW/2,y+rowH*(isTarget?.34:.5),roundW-2*roundPad,Math.min(11,rowH*.32),true,'center');
         if(isTarget)ink(ctx,'a '+(m.target??info.target),left+roundW/2,y+rowH*.72,roundW-2*roundPad,Math.min(8,rowH*.25),false,'center','#555');
-        for(const [team,x] of [[m.teamA,a],[m.teamB,b]]){
-          const players=(team||[]).map(id=>info.playerName(id)||'Jugador');
+      }
+      if(!m){
+        // A blank/grey cell is not an extra match. It is an absent or filtered
+        // pairing, with its original round number retained across the sheet.
+        ctx.fillStyle='#f4f4f4';ctx.fillRect(a+weight,y+weight,right-a-2*weight,rowH-2*weight);
+        ink(ctx,info.pendingOnly?'Sin pendiente':'Sin partido',a+(right-a)/2,y+rowH/2,
+          (right-a)*.88,Math.min(9,rowH*.45),false,'center','#666');
+        continue;
+      }
+      for(const [team,x] of [[m.teamA,a],[m.teamB,b]]){
+        const players=(team||[]).map(id=>info.playerName(id)||'Jugador');
+        if(inlinePairs)ink(ctx,(players[0]||'Jugador')+' / '+(players[1]||'Jugador'),x+pad,y+rowH/2,teamW-2*pad,fontSize,true);
+        else{
           ink(ctx,players[0]||'Jugador',x+pad,y+rowH*.31,teamW-2*pad,fontSize,true);
           ink(ctx,players[1]||'Jugador',x+pad,y+rowH*.69,teamW-2*pad,fontSize,false);
         }
-        if(info.includeScores){
-          const scorePad=Math.min(3,scoreW*.12);
-          const scoreSize=Math.min(18,rowH*.56,scoreW*.67);
-          if(m.scoreA!=null&&m.scoreA!=='')ink(ctx,m.scoreA,scoreA+scoreW/2,y+rowH/2,scoreW-2*scorePad,scoreSize,true,'center');
-          if(m.scoreB!=null&&m.scoreB!=='')ink(ctx,m.scoreB,scoreB+scoreW/2,y+rowH/2,scoreW-2*scorePad,scoreSize,true,'center');
-        }
+      }
+      if(info.includeScores){
+        const scorePad=Math.min(3,scoreW*.12);
+        const scoreSize=Math.min(18,rowH*.56,scoreW*.67);
+        if(m.scoreA!=null&&m.scoreA!=='')ink(ctx,m.scoreA,scoreA+scoreW/2,y+rowH/2,scoreW-2*scorePad,scoreSize,true,'center');
+        if(m.scoreB!=null&&m.scoreB!=='')ink(ctx,m.scoreB,scoreB+scoreW/2,y+rowH/2,scoreW-2*scorePad,scoreSize,true,'center');
       }
     }
-    top+=headH+rowH*n+(bi<p.bands.length-1?gap:0);
   }
-  const bottom=top;
   const footerY=Math.max(bottom+15,566);
   line(ctx,MARGIN,footerY-8,headingX,footerY-8,'#aaa',.5);
   ink(ctx,'Generado '+info.generatedAt+' · Verifica cambios en RALLY',MARGIN,footerY+2,W-95,8.5,false,'left','#555');
