@@ -1,4 +1,4 @@
-// RALLY 3.0.6 — client-side printable score sheets. No network or database writes.
+// RALLY 3.0.7 — client-side printable score sheets. No network or database writes.
 // The PDF pages are rendered at 216 dpi, preserving Spanish accents and system fonts.
 import {isScoreValid} from './scoring.js';
 
@@ -15,8 +15,57 @@ const unique = a => [...new Set(a)];
 // Exactly one vertical panel per court, all on one US Letter page.
 // The same round stays horizontally aligned even if other courts have no match.
 function panelDimensions(width){
-  const roundW=Math.min(32,width*.155),scoreW=Math.min(36,width*.145);
-  return {roundW,scoreW,teamW:(width-roundW-2*scoreW)/2};
+  const scoreW=Math.min(33,width*.145);
+  return {scoreW,teamW:(width-2*scoreW)/2};
+}
+
+// Export-only short labels. Keep known nicknames, disambiguate collisions,
+// and allow printable aliases without changing the stored player profile.
+const short=(v,n=10)=>Array.from(clean(v)).slice(0,n).join('');
+const nameKey=v=>clean(v).normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('es');
+export function printableNames(tournament,matches,playerName=()=> 'Jugador',overrides={}){
+  const ids=unique(matches.filter(m=>m.tournamentId===tournament.id).flatMap(m=>[...(m.teamA||[]),...(m.teamB||[])]));
+  const info=ids.map(id=>{
+    const full=clean(playerName(id))||'Jugador',words=full.split(' ');
+    const custom=Object.prototype.hasOwnProperty.call(overrides,id)?clean(overrides[id]):'';
+    return {id,full,words,custom,base:short(custom||words[0],10)};
+  });
+  const counts=new Map(),used=new Set(),out=new Map();
+  for(const a of info){const k=nameKey(a.base);counts.set(k,(counts.get(k)||0)+1);}
+  // Reserve all unique short names first, so an automatically generated suffix
+  // never steals another player's existing nickname.
+  for(const a of info)if(counts.get(nameKey(a.base))===1){out.set(a.id,a.base);used.add(nameKey(a.base));}
+  for(const a of info){
+    if(out.has(a.id))continue;
+    const initial=a.words.length>1?Array.from(a.words.at(-1))[0]:'';
+    let candidate=initial&&!a.custom?short(a.base,8)+' '+initial.toLocaleUpperCase('es'):a.base;
+    let n=2;
+    while(used.has(nameKey(candidate))){const suffix=' '+n++;candidate=short(a.base,10-suffix.length)+suffix;}
+    out.set(a.id,candidate);used.add(nameKey(candidate));
+  }
+  return new Map(ids.map(id=>[id,out.get(id)]));
+}
+
+function ranges(numbers){
+  const sorted=unique(numbers).sort(sortNum),out=[];
+  for(let i=0;i<sorted.length;){const start=sorted[i];let end=start;while(i+1<sorted.length&&sorted[i+1]===end+1)end=sorted[++i];out.push(start===end?String(start):start+'–'+end);i++;}
+  return out.join(', ');
+}
+export function printableTargetSummary(tournament,page){
+  if(tournament.format!=='firstTo')return tournament.format==='timed'?'Por tiempo':'';
+  const groups=new Map();
+  for(let i=0;i<page.rounds.length;i++){
+    const ms=page.panels.map(p=>p.rows[i].match).filter(Boolean);
+    const targets=unique(ms.map(m=>m.target??tournament.target));
+    for(const target of targets){
+      if(!groups.has(target))groups.set(target,{rounds:[],specific:[]});
+      const g=groups.get(target);
+      if(targets.length===1)g.rounds.push(page.rounds[i]);
+      else for(const m of ms.filter(m=>(m.target??tournament.target)===target))g.specific.push('R'+page.rounds[i]+'/C'+m.court);
+    }
+  }
+  if(groups.size===1)return 'A '+groups.keys().next().value+' puntos';
+  return [...groups].map(([target,g])=>'A '+target+' pts ('+[g.rounds.length?'R'+ranges(g.rounds):'',...g.specific].filter(Boolean).join(', ')+')').join(' · ');
 }
 
 export function printableCourts(tournament,matches){
@@ -46,16 +95,16 @@ export function printablePages(tournament,matches,{pendingOnly=false}={}){
   const panels=courts.map(court=>({court,rows:rounds.map(number=>({
     number,match:lookup.get(court+':'+number)||null
   }))}));
-  const columns=courts.length,panelW=(LETTER.width-2*MARGIN)/columns;
+  const columns=courts.length,roundW=28,panelW=(LETTER.width-2*MARGIN-roundW)/columns;
   const n=rounds.length,headH=Math.min(30,Math.max(18,BODY_HEIGHT/(n+1)*.9));
   const rowH=Math.min(42,(BODY_HEIGHT-headH)/n);
   const {teamW}=panelDimensions(panelW),pad=Math.min(7,teamW*.085);
   // For crowded rows and sufficiently wide columns, print the pair on a single
   // line rather than splitting the court; full names are still retained.
   const inlinePairs=rowH<24&&panelW>=150;
-  const fontSize=inlinePairs?Math.min(12.5,rowH*.69,(teamW-2*pad)/8)
-    :Math.min(columns===1?15:12.5,rowH*.34,(teamW-2*pad)/6.2);
-  return [{columns,panels,rounds,panelW,headH,rowH,fontSize,inlinePairs}];
+  const fontSize=inlinePairs?Math.min(16,rowH*.72)
+    :Math.min(17,rowH*.40);
+  return [{columns,panels,rounds,roundW,panelW,headH,rowH,fontSize,inlinePairs}];
 }
 
 export function printableDate(value) {
@@ -112,36 +161,36 @@ function drawPage(canvas,p,pageIndex,total,info,logo){
   ink(ctx,info.venue,headingX,40,W-260,22,true,'right');
   ink(ctx,info.date,headingX,61,W-260,12,false,'right');
   line(ctx,MARGIN,78,headingX,78,'#222',1.15);
-  ink(ctx,info.tournamentName,MARGIN,92,W*.61,11,true);
-  ink(ctx,info.pendingOnly?'Solo partidos pendientes':'Todos los partidos',headingX,92,W*.38,10,false,'right');
-  const {headH,rowH,panelW,fontSize,inlinePairs}=p;
-  const {roundW,scoreW,teamW}=panelDimensions(panelW);
+  ink(ctx,info.tournamentName+(info.pendingOnly?' · Solo pendientes':''),MARGIN,92,W*.36,11,true);
+  ink(ctx,info.targetSummary,headingX,92,W*.61,11,true,'right');
+  const {headH,rowH,roundW,panelW,fontSize,inlinePairs}=p;
+  const {scoreW,teamW}=panelDimensions(panelW);
   const weight=Math.min(.65,rowH*.1,panelW*.012);
   const pad=Math.min(7,teamW*.085);
   const top=BODY_TOP,n=p.rounds.length,bottom=top+headH+rowH*n;
+  ctx.fillStyle='#f0f0f0';ctx.fillRect(MARGIN,top,roundW,headH);
+  rect(ctx,MARGIN,top,roundW,bottom-top,'#333',weight);
+  line(ctx,MARGIN,top+headH,MARGIN+roundW,top+headH,'#333',weight);
+  ink(ctx,'Ronda',MARGIN+roundW/2,top+headH/2,roundW-3,9,true,'center');
+  for(let ri=0;ri<n;ri++){
+    const y=top+headH+ri*rowH;
+    if(ri)line(ctx,MARGIN,y,MARGIN+roundW,y,'#555',weight);
+    ink(ctx,p.rounds[ri],MARGIN+roundW/2,y+rowH/2,roundW-4,Math.min(13,rowH*.65),true,'center');
+  }
   for(let ci=0;ci<p.panels.length;ci++){
     const panel=p.panels[ci];
-    const left=MARGIN+ci*panelW,right=left+panelW;
-    const a=left+roundW,scoreA=a+teamW,b=scoreA+scoreW,scoreB=b+teamW;
+    const left=MARGIN+roundW+ci*panelW,right=left+panelW;
+    const a=left,scoreA=a+teamW,b=scoreA+scoreW,scoreB=b+teamW;
     ctx.fillStyle='#f0f0f0';ctx.fillRect(left,top,panelW,headH);
     const label=clean(info.courtLabels[panel.court])||'CANCHA '+panel.court;
     const headPad=Math.min(6,panelW*.05);
     ink(ctx,label,left+panelW/2,top+headH/2,panelW-2*headPad,Math.min(15,headH*.58),true,'center');
     rect(ctx,left,top,panelW,bottom-top,'#333',weight);
     line(ctx,left,top+headH,right,top+headH,'#333',weight);
-    for(const x of [a,scoreA,b,scoreB])line(ctx,x,top+headH,x,bottom,'#555',weight);
+    for(const x of [scoreA,b,scoreB])line(ctx,x,top+headH,x,bottom,'#555',weight);
     for(let ri=0;ri<n;ri++){
       const r=panel.rows[ri],m=r.match,y=top+headH+ri*rowH;
       if(ri)line(ctx,left,y,right,y,'#555',weight);
-      const roundPad=Math.min(3,roundW*.12);
-      const isTarget=m&&info.format==='firstTo';
-      if(inlinePairs){
-        const roundLabel=isTarget?r.number+' · a'+(m.target??info.target):String(r.number);
-        ink(ctx,roundLabel,left+roundW/2,y+rowH/2,roundW-2*roundPad,Math.min(9,rowH*.57),true,'center');
-      }else{
-        ink(ctx,r.number,left+roundW/2,y+rowH*(isTarget?.34:.5),roundW-2*roundPad,Math.min(11,rowH*.32),true,'center');
-        if(isTarget)ink(ctx,'a '+(m.target??info.target),left+roundW/2,y+rowH*.72,roundW-2*roundPad,Math.min(8,rowH*.25),false,'center','#555');
-      }
       if(!m){
         // A blank/grey cell is not an extra match. It is an absent or filtered
         // pairing, with its original round number retained across the sheet.
@@ -207,12 +256,13 @@ function makePdf(images){
 export async function createRetaPdf(tournament,matches,options={}){
   const pages=printablePages(tournament,matches,options);
   if(!pages.length)throw new Error(options.pendingOnly?'No quedan partidos pendientes para imprimir.':'Primero genera los enfrentamientos de esta reta.');
+  const labels=printableNames(tournament,matches,options.playerName,options.playerLabels);
   const info={
     venue:clean(tournament.venue)||clean(options.clubName)||clean(tournament.name)||'Reta',
     date:printableDate(tournament.date),
     tournamentName:clean(tournament.name)||'Reta',
-    format:tournament.format,target:tournament.target,
-    playerName:options.playerName||(()=> 'Jugador'),courtLabels:options.courtLabels||{},
+    targetSummary:printableTargetSummary(tournament,pages[0]),
+    playerName:id=>labels.get(id)||'Jugador',courtLabels:options.courtLabels||{},
     includeScores:!!options.includeScores,pendingOnly:!!options.pendingOnly,
     pendingSync:!!options.pendingSync,
     generatedAt:new Date().toLocaleString('es-MX',{dateStyle:'short',timeStyle:'short'})
