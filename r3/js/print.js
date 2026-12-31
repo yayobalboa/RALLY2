@@ -1,6 +1,6 @@
-// RALLY 3.0.10 — client-side printable score sheets. No network or database writes.
+// RALLY 3.0.11 — client-side printable score sheets. No network or database writes.
 // The PDF pages are rendered at 216 dpi, preserving Spanish accents and system fonts.
-import {isScoreValid,rulesLabel} from './scoring.js?v=310';
+import {isScoreValid,rulesLabel} from './scoring.js?v=311';
 
 const LETTER = {width:792,height:612};
 const SCALE = 3, MARGIN = 30;
@@ -76,6 +76,17 @@ export function printableCourts(tournament,matches){
   return unique([...declared,...actual]).sort(sortNum);
 }
 
+// Display-only layout shared by PDF, Excel and Word. Preserve stored A/B.
+export function servingSideFirst(m){
+  const id=m.serverId;
+  if(!id || ![...m.teamA,...m.teamB].includes(id))return m;
+  const swap=m.teamB.includes(id);
+  const serving=swap?m.teamB:m.teamA;
+  return {...m,teamA:serving[0]===id?[...serving]:[...serving].reverse(),
+    teamB:[...(swap?m.teamA:m.teamB)],
+    scoreA:swap?m.scoreB:m.scoreA,scoreB:swap?m.scoreA:m.scoreB};
+}
+
 export function printablePages(tournament,matches,{pendingOnly=false}={}){
   const ms=matches.filter(m=>m.tournamentId===tournament.id &&
     (!pendingOnly || !isScoreValid(tournament,m.scoreA,m.scoreB,m)));
@@ -87,7 +98,7 @@ export function printablePages(tournament,matches,{pendingOnly=false}={}){
       throw new Error('Hay un partido sin cancha o número de ronda válido. Revisa la programación.');
     const key=court+':'+number;
     if(lookup.has(key))throw new Error('Hay dos partidos en la misma cancha y ronda. Revisa la programación antes de imprimir.');
-    lookup.set(key,m);
+    lookup.set(key,servingSideFirst(m));
   }
   const courts=printableCourts(tournament,matches);
   const rounds=unique(ms.map(m=>Number(m.roundNumber))).sort(sortNum);
@@ -229,7 +240,7 @@ function drawPage(canvas,p,pageIndex,total,info,logo){
   }
   const footerY=Math.max(bottom+15,566);
   line(ctx,MARGIN,footerY-8,headingX,footerY-8,'#aaa',.5);
-  ink(ctx,'Negrita = saque inicial   ·   Generado '+info.generatedAt+' · Verifica cambios en RALLY',MARGIN,footerY+2,W-95,8.5,false,'left','#555');
+  ink(ctx,'Saque inicial en negrita, arriba a la izquierda de cada cancha   ·   Generado '+info.generatedAt+' · Verifica cambios en RALLY',MARGIN,footerY+2,W-95,8.5,false,'left','#555');
   ink(ctx,'Hoja '+(pageIndex+1)+' de '+total,headingX,footerY+2,90,9,true,'right');
   if(info.pendingSync)ink(ctx,'Hay marcadores locales pendientes de sincronizar.',MARGIN,footerY+15,W,8.5,false,'left','#555');
 }
