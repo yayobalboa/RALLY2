@@ -1,6 +1,6 @@
-// RALLY 3.0.8 — client-side printable score sheets. No network or database writes.
+// RALLY 3.0.10 — client-side printable score sheets. No network or database writes.
 // The PDF pages are rendered at 216 dpi, preserving Spanish accents and system fonts.
-import {isScoreValid,rulesLabel} from './scoring.js?v=309';
+import {isScoreValid,rulesLabel} from './scoring.js?v=310';
 
 const LETTER = {width:792,height:612};
 const SCALE = 3, MARGIN = 30;
@@ -94,8 +94,10 @@ export function printablePages(tournament,matches,{pendingOnly=false}={}){
   const panels=courts.map(court=>({court,rows:rounds.map(number=>({
     number,match:lookup.get(court+':'+number)||null
   }))}));
-  const columns=courts.length,roundW=28,panelW=(LETTER.width-2*MARGIN-roundW)/columns;
-  const n=rounds.length,headH=Math.min(30,Math.max(18,BODY_HEIGHT/(n+1)*.9));
+  const bench=rounds.map(n=>matches.find(m=>m.tournamentId===tournament.id&&Number(m.roundNumber)===n)?.rests||[]);
+  const benchW=bench.some(x=>x.length)?78:0;
+  const columns=courts.length,roundW=28,panelW=(LETTER.width-2*MARGIN-roundW-benchW)/columns;
+  const n=rounds.length,headH=1.5*Math.min(30,Math.max(18,BODY_HEIGHT/(n+1)*.9));
   const rowH=Math.min(42,(BODY_HEIGHT-headH)/n);
   const {teamW}=panelDimensions(panelW),pad=Math.min(7,teamW*.085);
   // For crowded rows and sufficiently wide columns, print the pair on a single
@@ -103,7 +105,7 @@ export function printablePages(tournament,matches,{pendingOnly=false}={}){
   const inlinePairs=rowH<24&&panelW>=150;
   const fontSize=inlinePairs?Math.min(16,rowH*.72)
     :Math.min(17,rowH*.40);
-  return [{columns,panels,rounds,roundW,panelW,headH,rowH,fontSize,inlinePairs}];
+  return [{bench,benchW,columns,panels,rounds,roundW,panelW,headH,rowH,fontSize,inlinePairs}];
 }
 
 export function printableDate(value) {
@@ -183,7 +185,7 @@ function drawPage(canvas,p,pageIndex,total,info,logo){
     ctx.fillStyle='#f0f0f0';ctx.fillRect(left,top,panelW,headH);
     const label=clean(info.courtLabels[panel.court])||'CANCHA '+panel.court;
     const headPad=Math.min(6,panelW*.05);
-    ink(ctx,label,left+panelW/2,top+headH/2,panelW-2*headPad,Math.min(15,headH*.58),true,'center');
+    ink(ctx,label,left+panelW/2,top+headH*.30,panelW-2*headPad,Math.min(15,headH*.58),true,'center');
     rect(ctx,left,top,panelW,bottom-top,'#333',weight);
     line(ctx,left,top+headH,right,top+headH,'#333',weight);
     for(const x of [scoreA,b,scoreB])line(ctx,x,top+headH,x,bottom,'#555',weight);
@@ -200,11 +202,12 @@ function drawPage(canvas,p,pageIndex,total,info,logo){
       }
       for(const [team,x] of [[m.teamA,a],[m.teamB,b]]){
         const players=(team||[]).map(id=>info.playerName(id)||'Jugador');
-        if(inlinePairs)ink(ctx,(players[0]||'Jugador')+' / '+(players[1]||'Jugador'),x+pad,y+rowH/2,teamW-2*pad,fontSize,true);
-        else{
-          ink(ctx,players[0]||'Jugador',x+pad,y+rowH*.31,teamW-2*pad,fontSize,true);
-          ink(ctx,players[1]||'Jugador',x+pad,y+rowH*.69,teamW-2*pad,fontSize,false);
-        }
+        if(inlinePairs){
+          const parts=[players[0],' / ',players[1]],flags=[team[0]===m.serverId,false,team[1]===m.serverId];
+          const widths=parts.map((v,i)=>{font(ctx,fontSize,flags[i]);return ctx.measureText(v).width;});
+          const scale=Math.min(1,(teamW-2*pad)/widths.reduce((a,b)=>a+b,0));
+          let dx=x+pad;parts.forEach((v,i)=>{ink(ctx,v,dx,y+rowH/2,widths[i]*scale,fontSize*scale,flags[i]);dx+=widths[i]*scale;});
+        }else players.forEach((v,i)=>ink(ctx,v,x+pad,y+rowH*(i?.71:.29),teamW-2*pad,fontSize,team[i]===m.serverId));
       }
       if(info.includeScores){
         const scorePad=Math.min(3,scoreW*.12);
@@ -214,9 +217,19 @@ function drawPage(canvas,p,pageIndex,total,info,logo){
       }
     }
   }
+  if(p.benchW){
+    const w=p.benchW,x=headingX-w;
+    ctx.fillStyle='#f0f0f0';ctx.fillRect(x,top,w,headH);rect(ctx,x,top,w,bottom-top,'#333',weight);
+    ink(ctx,'BANCA',x+w/2,top+headH/2,w-6,12,true,'center');
+    p.bench.forEach((ids,i)=>{
+      const y=top+headH+i*rowH;line(ctx,x,y,headingX,y,'#555',weight);
+      const items=ids.length?ids.map(info.playerName):['—'],h=rowH/items.length;
+      items.forEach((v,j)=>ink(ctx,v,x+w/2,y+h*(j+.5),w-6,Math.min(fontSize,h*.78),false,'center'));
+    });
+  }
   const footerY=Math.max(bottom+15,566);
   line(ctx,MARGIN,footerY-8,headingX,footerY-8,'#aaa',.5);
-  ink(ctx,'Generado '+info.generatedAt+' · Verifica cambios en RALLY',MARGIN,footerY+2,W-95,8.5,false,'left','#555');
+  ink(ctx,'Negrita = saque inicial   ·   Generado '+info.generatedAt+' · Verifica cambios en RALLY',MARGIN,footerY+2,W-95,8.5,false,'left','#555');
   ink(ctx,'Hoja '+(pageIndex+1)+' de '+total,headingX,footerY+2,90,9,true,'right');
   if(info.pendingSync)ink(ctx,'Hay marcadores locales pendientes de sincronizar.',MARGIN,footerY+15,W,8.5,false,'left','#555');
 }

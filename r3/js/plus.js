@@ -1,4 +1,4 @@
-import {isScoreValid,getRatings,standingsFor,historicalRanking,RANK_POINTS,TIERS} from './scoring.js?v=309';
+import {isScoreValid,getRatings,standingsFor,historicalRanking,RANK_POINTS,TIERS} from './scoring.js?v=310';
 export const scoreVersion=m=>({scoreA:m.scoreA??null,scoreB:m.scoreB??null,updatedAt:m.updatedAt??null});
 export const sameScore=(a,b)=>a.scoreA===b.scoreA&&a.scoreB===b.scoreB;
 export const sameVersion=(a,b)=>sameScore(a,b)&&a.updatedAt===b.updatedAt;
