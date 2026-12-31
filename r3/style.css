@@ -90,3 +90,5 @@
 .court-previous .court-points{font-size:clamp(2rem,4vw,3rem)}
 .court-finished{border:1px solid #73984d}
 @media(max-width:480px){.court-dashboard{gap:12px}.court-round,.court-future{padding:11px}.court-grid{gap:10px;grid-template-columns:1fr}.court-board,.court-next{padding:10px}.court-team{padding:10px 4px}.court-names{font-size:.92rem}.court-board>header span,.court-next>header span{font-size:.72rem}.court-entry .button{white-space:normal}}
+
+.serve-line{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px;color:#c6edaa;margin:9px 0;font-size:.91rem;overflow-wrap:anywhere}
