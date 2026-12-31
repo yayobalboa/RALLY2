@@ -1,6 +1,6 @@
-// RALLY 3.0.11 — client-side printable score sheets. No network or database writes.
+// RALLY 3.0.13 — client-side printable score sheets. No network or database writes.
 // The PDF pages are rendered at 216 dpi, preserving Spanish accents and system fonts.
-import {isScoreValid,rulesLabel} from './scoring.js?v=311';
+import {isScoreValid,rulesLabel} from './scoring.js?v=313';
 
 const LETTER = {width:792,height:612};
 const SCALE = 3, MARGIN = 30;
@@ -23,8 +23,8 @@ function panelDimensions(width){
 // and allow printable aliases without changing the stored player profile.
 const short=(v,n=10)=>Array.from(clean(v)).slice(0,n).join('');
 const nameKey=v=>clean(v).normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('es');
-export function printableNames(tournament,matches,playerName=()=> 'Jugador',overrides={}){
-  const ids=unique(matches.filter(m=>m.tournamentId===tournament.id).flatMap(m=>[...(m.teamA||[]),...(m.teamB||[])]));
+export function printableNames(tournament,matches,playerName=()=> 'Jugador',overrides={},additionalIds=[]){
+  const ids=unique([...matches.filter(m=>m.tournamentId===tournament.id).flatMap(m=>[...(m.teamA||[]),...(m.teamB||[])]),...additionalIds]);
   const info=ids.map(id=>{
     const full=clean(playerName(id))||'Jugador',words=full.split(' ');
     const custom=Object.prototype.hasOwnProperty.call(overrides,id)?clean(overrides[id]):'';
@@ -183,7 +183,7 @@ function drawPage(canvas,p,pageIndex,total,info,logo){
   ctx.fillStyle='#f0f0f0';ctx.fillRect(MARGIN,top,roundW,headH);
   rect(ctx,MARGIN,top,roundW,bottom-top,'#333',weight);
   line(ctx,MARGIN,top+headH,MARGIN+roundW,top+headH,'#333',weight);
-  ink(ctx,'Ronda',MARGIN+roundW/2,top+headH/2,roundW-3,9,true,'center');
+  ink(ctx,'RONDA',MARGIN+roundW/2,top+headH/2,roundW-3,9,true,'center');
   for(let ri=0;ri<n;ri++){
     const y=top+headH+ri*rowH;
     if(ri)line(ctx,MARGIN,y,MARGIN+roundW,y,'#555',weight);
@@ -194,9 +194,9 @@ function drawPage(canvas,p,pageIndex,total,info,logo){
     const left=MARGIN+roundW+ci*panelW,right=left+panelW;
     const a=left,scoreA=a+teamW,b=scoreA+scoreW,scoreB=b+teamW;
     ctx.fillStyle='#f0f0f0';ctx.fillRect(left,top,panelW,headH);
-    const label=clean(info.courtLabels[panel.court])||'CANCHA '+panel.court;
+    const label=(clean(info.courtLabels[panel.court])||'CANCHA '+panel.court).toLocaleUpperCase('es-MX');
     const headPad=Math.min(6,panelW*.05);
-    ink(ctx,label,left+panelW/2,top+headH*.30,panelW-2*headPad,Math.min(15,headH*.58),true,'center');
+    ink(ctx,label,left+panelW/2,top+headH/2,panelW-2*headPad,Math.min(15,headH*.58),true,'center');
     rect(ctx,left,top,panelW,bottom-top,'#333',weight);
     line(ctx,left,top+headH,right,top+headH,'#333',weight);
     for(const x of [scoreA,b,scoreB])line(ctx,x,top+headH,x,bottom,'#555',weight);
@@ -231,7 +231,7 @@ function drawPage(canvas,p,pageIndex,total,info,logo){
   if(p.benchW){
     const w=p.benchW,x=headingX-w;
     ctx.fillStyle='#f0f0f0';ctx.fillRect(x,top,w,headH);rect(ctx,x,top,w,bottom-top,'#333',weight);
-    ink(ctx,'BANCA',x+w/2,top+headH/2,w-6,12,true,'center');
+    ink(ctx,'BANCA',x+w/2,top+headH/2,w-6,Math.min(15,headH*.58),true,'center');
     p.bench.forEach((ids,i)=>{
       const y=top+headH+i*rowH;line(ctx,x,y,headingX,y,'#555',weight);
       const items=ids.length?ids.map(info.playerName):['—'],h=rowH/items.length;
@@ -284,7 +284,7 @@ export async function createRetaPdf(tournament,matches,options={}){
     venue:clean(tournament.venue)||clean(options.clubName)||clean(tournament.name)||'Reta',
     date:printableDate(tournament.date),
     tournamentName:clean(tournament.name)||'Reta',
-    targetSummary:printableTargetSummary(tournament,pages[0]),
+    targetSummary:clean(options.headerText)||printableTargetSummary(tournament,pages[0]),
     playerName:id=>labels.get(id)||'Jugador',courtLabels:options.courtLabels||{},
     includeScores:!!options.includeScores,pendingOnly:!!options.pendingOnly,
     pendingSync:!!options.pendingSync,
