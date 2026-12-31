@@ -1,16 +1,27 @@
 export const RANK_POINTS = [100, 70, 50, 35, 25, 20, 15, 12, 10, 8, 6, 5, 4, 3, 2, 1];
 export const TIERS = { social: 1, liga: 1.5, especial: 2 };
 
+export function matchRules(tournament,match) {
+  return {format:match?.format??tournament.format,target:match?.target??tournament.target??3,minutes:match?.minutes??tournament.minutes??15};
+}
+export function rulesLabel(tournament,match) {
+  const {format,target,minutes}=matchRules(tournament,match);
+  return format==="sumPoints" ? "Suma de "+target+" puntos" : format==="timed" ? minutes+" min" : "Primero a "+target+" puntos";
+}
+export function quickScorePairs(tournament,match) {
+  const {format,target}=matchRules(tournament,match);
+  if(!Number.isInteger(target)||target<1||target>12||format==="timed")return [];
+  return format==="sumPoints"?Array.from({length:target+1},(_,i)=>[target-i,i]):Array.from({length:target},(_,i)=>[[target,i],[i,target]]).flat();
+}
 export function isScoreValid(tournament, a, b, match) {
   if (tournament.status === "cancelled" || tournament.status === "draft") return false;
-  const target=match?.target??tournament.target;
-  if (!Number.isInteger(Number(a)) || !Number.isInteger(Number(b))) return false;
-  if (a === "" || b === "" || a === null || b === null) return false;
-  const x = Number(a), y = Number(b);
-  if (x < 0 || y < 0 || x > 999 || y > 999) return false;
-  if (tournament.format === "timed") return true;
-  return (x === target && y < target) ||
-         (y === target && x < target);
+  if (a == null || b == null || a === "" || b === "" || typeof a==="boolean" || typeof b==="boolean") return false;
+  const x=Number(a),y=Number(b),{format,target}=matchRules(tournament,match);
+  if (!Number.isInteger(x)||!Number.isInteger(y)||x<0||y<0||x>999||y>999) return false;
+  if(format==="timed")return true;
+  if(!Number.isInteger(target)||target<1||target>24)return false;
+  if(format==="sumPoints")return x+y===target;
+  return format==="firstTo"&&((x===target&&y<target)||(y===target&&x<target));
 }
 
 export function standingsFor(tournament, matches) {

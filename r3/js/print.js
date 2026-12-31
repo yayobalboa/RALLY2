@@ -1,6 +1,6 @@
 // RALLY 3.0.8 — client-side printable score sheets. No network or database writes.
 // The PDF pages are rendered at 216 dpi, preserving Spanish accents and system fonts.
-import {isScoreValid} from './scoring.js';
+import {isScoreValid,rulesLabel} from './scoring.js?v=309';
 
 const LETTER = {width:792,height:612};
 const SCALE = 3, MARGIN = 30;
@@ -52,20 +52,19 @@ function ranges(numbers){
   return out.join(', ');
 }
 export function printableTargetSummary(tournament,page){
-  if(tournament.format!=='firstTo')return tournament.format==='timed'?'Por tiempo':'';
   const groups=new Map();
   for(let i=0;i<page.rounds.length;i++){
     const ms=page.panels.map(p=>p.rows[i].match).filter(Boolean);
-    const targets=unique(ms.map(m=>m.target??tournament.target));
-    for(const target of targets){
-      if(!groups.has(target))groups.set(target,{rounds:[],specific:[]});
-      const g=groups.get(target);
-      if(targets.length===1)g.rounds.push(page.rounds[i]);
-      else for(const m of ms.filter(m=>(m.target??tournament.target)===target))g.specific.push('R'+page.rounds[i]+'/C'+m.court);
+    const labels=unique(ms.map(m=>rulesLabel(tournament,m)));
+    for(const label of labels){
+      if(!groups.has(label))groups.set(label,{rounds:[],specific:[]});
+      const g=groups.get(label);
+      if(labels.length===1)g.rounds.push(page.rounds[i]);
+      else for(const m of ms.filter(m=>rulesLabel(tournament,m)===label))g.specific.push('R'+page.rounds[i]+'/C'+m.court);
     }
   }
-  if(groups.size===1)return 'A '+groups.keys().next().value+' puntos';
-  return [...groups].map(([target,g])=>'A '+target+' pts ('+[g.rounds.length?'R'+ranges(g.rounds):'',...g.specific].filter(Boolean).join(', ')+')').join(' · ');
+  if(groups.size<=1)return groups.keys().next().value||rulesLabel(tournament);
+  return [...groups].map(([label,g])=>label+' ('+[g.rounds.length?'R'+ranges(g.rounds):'',...g.specific].filter(Boolean).join(', ')+')').join(' · ');
 }
 
 export function printableCourts(tournament,matches){
